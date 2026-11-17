@@ -11,16 +11,19 @@ PEER = ("10.0.0.2", 6056)
 class Rig:
     """An arbiter with a hand-driven clock; the window's end runs when the test calls `end()`."""
 
-    def __init__(self, name="room", offset_db=0.0, peers=(PEER,)):
+    def __init__(self, name="room", offset_db=0.0, peers=(PEER,), repeats=1):
         self.now = 100.0
         self.sent = []
         self.pending = []
         self.won = 0
         self.a = Arbiter(name, list(peers), 0.15, offset_db, clock=lambda: self.now, send=lambda d, p: self.sent.append((json.loads(d), p)),
-                         schedule=lambda delay, fn: self.pending.append(fn))
+                         schedule=lambda delay, fn: self.pending.append(fn), repeats=repeats, repeat_interval_s=0.04)
 
-    def peer(self, score, word="Alexa", name="mirror", address=PEER[0]):
-        self.a.received(json.dumps({"name": name, "word": word, "score": score}).encode(), address)
+    def peer(self, score, word="Alexa", name="mirror", address=PEER[0], claim_id=None):
+        msg = {"name": name, "word": word, "score": score}
+        if claim_id is not None:
+            msg["id"] = claim_id
+        self.a.received(json.dumps(msg).encode(), address)
 
     def claim(self, snr, word="Alexa"):
         self.a.claim(word, snr, self._win)
@@ -37,7 +40,7 @@ class Rig:
 def test_the_higher_score_starts_and_the_claim_goes_to_every_peer():
     r = Rig()
     r.claim(35)
-    assert r.sent == [({"name": "room", "word": "Alexa", "score": 35.0}, PEER)]
+    assert [(m["name"], m["word"], m["score"], p) for m, p in r.sent] == [("room", "Alexa", 35.0, PEER)]
     r.now += 0.05
     r.peer(30)
     r.end()
@@ -119,6 +122,36 @@ def test_two_arbiters_talk_over_udp():
         time.sleep(0.02)
     time.sleep(0.3)
     assert won == ["room"]
+
+
+def test_a_lost_datagram_is_covered_by_the_repeats():
+    # 2026-11-17 22:41:55 living room: both satellites heard it in the same millisecond, the room's single datagram to the hallway was lost
+    # on Wi-Fi (3 % loss), so the hallway won against nobody (-44 vs the room's -32) and both played the wake sound
+    r = Rig(repeats=3)
+    r.claim(35)
+    r.end()                                        # the repeats go out from the scheduler before the decision
+    copies = [m for m, _ in r.sent]
+    assert len(copies) == 3 and len({m["id"] for m in copies}) == 1
+    hallway = Rig(name="mirror")
+    hallway.claim(30)
+    hallway.peer(35, name="room", claim_id=copies[0]["id"])   # only a later copy arrived
+    hallway.end()
+    assert hallway.won == 0
+
+
+def test_copies_of_one_claim_count_once():
+    r = Rig()
+    for _ in range(3):
+        r.peer(50, claim_id="x1")
+    r.peer(50, claim_id="x2")                      # another claim of the same peer is not a copy
+    assert len(r.a._claims) == 2
+
+
+def test_one_repeat_sends_a_single_datagram():
+    r = Rig(repeats=1)
+    r.claim(35)
+    r.end()
+    assert len(r.sent) == 1
 
 
 def test_peers_are_parsed_with_the_default_port():

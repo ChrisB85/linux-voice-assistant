@@ -5,7 +5,8 @@ rooms that is close to random: on 2026-11-11 the hallway took 2 of 4 wake words 
 Here each satellite that detects a wake word sends its score (wake_metrics.SCORES: the word's level or its SNR, plus its own offset) to its peers over UDP, waits
 `window_s`, and starts the conversation only when no peer claimed the same word with a higher score within `window_s` before or after
 its own claim. A satellite with no peers, or whose peers are down, starts after the window as before.
-Only datagrams from the configured peers' addresses count.
+Only datagrams from the configured peers' addresses count. A claim goes out `repeats` times (one id, copies `repeat_interval_s` apart),
+because over Wi-Fi a single lost datagram made both satellites start (2026-11-17); the copies count once.
 """
 
 import json
@@ -13,6 +14,7 @@ import logging
 import socket
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque, List, Optional, Tuple
@@ -28,6 +30,7 @@ class Claim:
     word: str
     score: float
     t: float  # local monotonic time the claim was made or received
+    id: str = ""  # the same for every copy of one claim
 
 
 def parse_peers(text: str, default_port: int) -> List[Tuple[str, int]]:
@@ -58,11 +61,15 @@ class Arbiter:
         clock: Callable[[], float] = time.monotonic,
         send: Optional[Callable[[bytes, Tuple[str, int]], None]] = None,
         schedule: Optional[Callable[[float, Callable[[], None]], None]] = None,
+        repeats: int = 1,
+        repeat_interval_s: float = 0.0,
     ) -> None:
         self.name = name
         self.peers = peers
         self.window_s = window_s
         self.offset_db = offset_db
+        self.repeats = max(1, repeats)
+        self.repeat_interval_s = repeat_interval_s
         self._clock = clock
         self._send = send
         self._schedule = schedule or _timer
@@ -79,7 +86,8 @@ class Arbiter:
         if self._send is None:
             self._send = lambda data, addr: sock.sendto(data, addr)
         threading.Thread(target=self._receive_loop, daemon=True, name="arbitration").start()
-        _LOGGER.info("Arbitration listening on UDP %d, peers %s, window %.0f ms, offset %+.1f dB", port, self.peers, self.window_s * 1000, self.offset_db)
+        _LOGGER.info("Arbitration listening on UDP %d, peers %s, window %.0f ms, offset %+.1f dB, %d copies every %.0f ms", port, self.peers,
+                     self.window_s * 1000, self.offset_db, self.repeats, self.repeat_interval_s * 1000)
 
     def _receive_loop(self) -> None:
         assert self._sock is not None
@@ -96,10 +104,12 @@ class Arbiter:
             return
         try:
             msg = json.loads(data)
-            claim = Claim(str(msg["name"]), str(msg["word"]), float(msg["score"]), self._clock())
+            claim = Claim(str(msg["name"]), str(msg["word"]), float(msg["score"]), self._clock(), str(msg.get("id", "")))
         except (ValueError, KeyError, TypeError):
             return
         with self._lock:
+            if claim.id and any(c.id == claim.id and c.name == claim.name for c in self._claims):
+                return  # a copy of a claim already received
             self._claims.append(claim)
 
     def claim(self, word: str, score: Optional[float], on_win: Callable[[], None]) -> None:
@@ -108,15 +118,20 @@ class Arbiter:
         if score is None or not self.peers:
             on_win()
             return
-        own = Claim(self.name, word, score + self.offset_db, self._clock())
-        packet = json.dumps({"name": own.name, "word": own.word, "score": own.score}).encode()
+        own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12])
+        packet = json.dumps({"name": own.name, "word": own.word, "score": own.score, "id": own.id}).encode()
+        self._send_to_peers(packet)
+        for n in range(1, self.repeats):
+            self._schedule(n * self.repeat_interval_s, lambda: self._send_to_peers(packet))
+        self._schedule(self.window_s, lambda: self._decide(own, on_win))
+
+    def _send_to_peers(self, packet: bytes) -> None:
         for peer in self.peers:
             try:
                 if self._send is not None:
                     self._send(packet, peer)
             except OSError as err:
                 _LOGGER.debug("Arbitration: could not reach %s: %s", peer, err)
-        self._schedule(self.window_s, lambda: self._decide(own, on_win))
 
     def _decide(self, own: Claim, on_win: Callable[[], None]) -> None:
         with self._lock:

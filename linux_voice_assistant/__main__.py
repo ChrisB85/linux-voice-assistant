@@ -271,6 +271,13 @@ async def main() -> None:
     )
     parser.add_argument("--arbitration-window-ms", type=int, default=150, help="How long a satellite waits for the peers' claims of one wake word")
     parser.add_argument(
+        "--arbitration-repeats",
+        type=int,
+        default=1,
+        help="How many copies of a claim go to each peer (UDP over Wi-Fi loses some); they must fit in the window with --arbitration-repeat-ms",
+    )
+    parser.add_argument("--arbitration-repeat-ms", type=int, default=40, help="Time between the copies of one claim")
+    parser.add_argument(
         "--arbitration-offset-db",
         type=float,
         default=0.0,
@@ -542,7 +549,8 @@ async def main() -> None:
         wake_metrics_seconds=args.wake_metrics_seconds,
         wake_metrics_frame_ms=args.wake_metrics_frame_ms,
         arbitration_score=args.arbitration_score,
-        arbiter=(Arbiter(friendly_name, parse_peers(args.arbitration_peers, args.arbitration_port), args.arbitration_window_ms / 1000, args.arbitration_offset_db)
+        arbiter=(Arbiter(friendly_name, parse_peers(args.arbitration_peers, args.arbitration_port), args.arbitration_window_ms / 1000, args.arbitration_offset_db,
+                         repeats=args.arbitration_repeats, repeat_interval_s=args.arbitration_repeat_ms / 1000)
                  if args.arbitration_peers else None),
     )
 
