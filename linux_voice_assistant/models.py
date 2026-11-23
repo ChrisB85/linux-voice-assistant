@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Union
 
 if TYPE_CHECKING:
     from google.protobuf import message
@@ -215,6 +215,7 @@ class ServerState:
     wake_metrics_frame_ms: int = 20  # length of one level frame of that log
     arbitration_score: str = "level"  # wake_metrics.SCORES key the arbiter claims with
     arbiter: Optional["Arbiter"] = None  # arbitration between satellites that heard one wake word; None = the first to report it wins (HA)
+    link_up: Callable[[], bool] = lambda: True  # whether the network link is up (util.has_link); a wake word heard without it starts nothing
 
     def broadcast(self, msgs: "Iterable[message.Message]") -> None:
         """Send messages to every connected API client.

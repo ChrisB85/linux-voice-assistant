@@ -1048,6 +1048,11 @@ class VoiceSatelliteProtocol(APIServer):
             return
 
         wake_word_phrase = wake_word.wake_word  # type: ignore[union-attr]
+        if not self.state.link_up():
+            # Its messages would reach HA only after the reconnect, past HA's duplicate window, next to the satellite that answered
+            _LOGGER.warning("Ignoring wake word %s - no network link", wake_word_phrase)
+            return
+
         _LOGGER.info("Detected wake word: %s", wake_word_phrase)
         self._wake_word_phrase = wake_word_phrase
 

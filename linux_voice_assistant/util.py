@@ -87,6 +87,16 @@ def get_default_interface():
     return interface_name
 
 
+def has_link(interface: Optional[str], sys_net: Path = Path("/sys/class/net")) -> bool:
+    """Whether `interface` is associated (Wi-Fi) or plugged in, from the kernel's carrier flag. Unknown interface or no sysfs: True."""
+    if not interface:
+        return True
+    try:
+        return (sys_net / interface / "carrier").read_text().strip() != "0"
+    except OSError:  # no such interface, not Linux, or the interface is administratively down (EINVAL)
+        return True
+
+
 def get_default_ipv4(interface: str):
     if not interface:
         return None

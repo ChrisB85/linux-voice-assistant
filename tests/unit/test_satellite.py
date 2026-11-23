@@ -846,3 +846,23 @@ class TestSetConfiguration:
 
         assert list(sat.state.wake_words) == ["okay_nabu"]
         assert sat.state.active_wake_words == set()
+
+
+class TestWakeupWithoutNetwork:
+    """A wake word heard while the satellite has no network link starts nothing (no wake sound, no pipeline)."""
+
+    def test_no_link_drops_the_wake_word(self, tmp_path):
+        # 2026-11-23 22:55:47: the hallway satellite woke during a Wi-Fi reconnect; its messages reached HA 4 s later, past HA's
+        # duplicate window, so a second conversation ran next to the living room's (radio started in two rooms).
+        sat = make_satellite(tmp_path, state_overrides={"link_up": lambda: False})
+        sat.wakeup(MagicMock(wake_word="Alexa"))
+
+        assert not sat._pipeline_active
+        sat.state.tts_player.play.assert_not_called()
+
+    def test_link_up_wakes(self, tmp_path):
+        sat = make_satellite(tmp_path, state_overrides={"link_up": lambda: True})
+        sat.wakeup(MagicMock(wake_word="Alexa"))
+
+        assert sat._pipeline_active
+        sat.state.tts_player.play.assert_called_once()

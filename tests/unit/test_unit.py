@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from linux_voice_assistant.util import has_link
+
 # ---------------------------------------------------------------------------
 # get_version()
 # ---------------------------------------------------------------------------
@@ -276,3 +278,24 @@ class TestResolveMacAddress:
         with patch("linux_voice_assistant.util.get_mac_address", return_value=None):
             with pytest.raises(ValueError):
                 util.resolve_mac_address(None, "eth0")
+
+
+class TestHasLink:
+    """has_link: whether the interface is associated / plugged in (the kernel's carrier flag)."""
+
+    def _net(self, tmp_path, carrier):
+        (tmp_path / "wlan0").mkdir()
+        (tmp_path / "wlan0" / "carrier").write_text(carrier + "\n")
+        return tmp_path
+
+    def test_carrier_up(self, tmp_path):
+        assert has_link("wlan0", self._net(tmp_path, "1"))
+
+    def test_wifi_not_associated(self, tmp_path):
+        # 2026-11-23 the hallway satellite heard a wake word while its Wi-Fi was reconnecting after a router restart
+        assert not has_link("wlan0", self._net(tmp_path, "0"))
+
+    def test_unknown_interface_or_no_sysfs_counts_as_up(self, tmp_path):
+        # no way to tell: behave as before the check
+        assert has_link("eth9", tmp_path)
+        assert has_link(None, tmp_path)

@@ -23,6 +23,7 @@ from .mpv_player import MpvMediaPlayer
 from .peripheral_api import LVAEvent, PeripheralAPIServer
 from .satellite import VoiceSatelliteProtocol
 from .util import (
+    has_link,
     get_default_interface,
     get_default_ipv4,
     get_esphome_version,
@@ -507,6 +508,7 @@ async def main() -> None:
         name=device_name,
         friendly_name=friendly_name,
         network_interface=network_interface,
+        link_up=functools.partial(has_link, network_interface),
         mac_address=mac_address,
         ip_address=host_ip_address,
         version=version,
