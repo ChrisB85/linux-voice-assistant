@@ -866,3 +866,49 @@ class TestWakeupWithoutNetwork:
 
         assert sat._pipeline_active
         sat.state.tts_player.play.assert_called_once()
+
+
+class TestWakeupWithoutInternet:
+    """A wake word heard without internet plays the no-internet sound at once and starts no pipeline.
+
+    2026-11-29 11:32:50: during an internet outage the hallway satellite woke, streamed to HA and got stt-stream-failed only
+    after 120 s, then the generic pipeline ended sound - the user waited two minutes to learn nothing could be done.
+    """
+
+    def _sat(self, tmp_path, **overrides):
+        values = {"no_internet_sound": "/sounds/no_internet.flac", "internet_up": lambda: False}
+        values.update(overrides)
+        return make_satellite(tmp_path, state_overrides=values)
+
+    def test_no_internet_plays_the_sound_and_starts_nothing(self, tmp_path):
+        sat = self._sat(tmp_path)
+        sat.wakeup(MagicMock(wake_word="Alexa"))
+
+        sat.state.tts_player.play.assert_called_once()
+        assert sat.state.tts_player.play.call_args.args[0] == "/sounds/no_internet.flac"
+        sat._writelines.assert_not_called()  # no VoiceAssistantRequest to HA
+        assert sat._pipeline_active  # the sound itself must not wake the satellite
+
+        sat.state.tts_player.play.call_args.kwargs["done_callback"]()
+        assert not sat._pipeline_active
+
+    def test_no_link_plays_the_sound_too(self, tmp_path):
+        sat = self._sat(tmp_path, internet_up=lambda: True, link_up=lambda: False)
+        sat.wakeup(MagicMock(wake_word="Alexa"))
+
+        assert sat.state.tts_player.play.call_args.args[0] == "/sounds/no_internet.flac"
+        sat._writelines.assert_not_called()
+
+    def test_empty_sound_is_silent_and_starts_nothing(self, tmp_path):
+        sat = self._sat(tmp_path, no_internet_sound="")
+        sat.wakeup(MagicMock(wake_word="Alexa"))
+
+        sat.state.tts_player.play.assert_not_called()
+        assert not sat._pipeline_active
+
+    def test_internet_up_wakes_with_the_wake_sound(self, tmp_path):
+        sat = self._sat(tmp_path, internet_up=lambda: True)
+        sat.wakeup(MagicMock(wake_word="Alexa"))
+
+        assert sat._pipeline_active
+        assert sat.state.tts_player.play.call_args.args[0] == "/sounds/wake.flac"

@@ -19,6 +19,7 @@ from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures
 from pyopen_wakeword import OpenWakeWord, OpenWakeWordFeatures
 
 from .models import Preferences, ServerState, WakeWordType, initial_stop_word_threshold
+from .internet import InternetMonitor, parse_targets
 from .mpv_player import MpvMediaPlayer
 from .peripheral_api import LVAEvent, PeripheralAPIServer
 from .satellite import VoiceSatelliteProtocol
@@ -165,6 +166,24 @@ async def main() -> None:
         "--pipeline-ended-sound",
         default=str(_SOUNDS_DIR / "pipeline_ended_low.flac"),
         help="Sound to play when the voice pipeline ends without a response (e.g. no speech detected)",
+    )
+    parser.add_argument(
+        "--no-internet-sound",
+        default=str(_SOUNDS_DIR / "no_internet.flac"),
+        help="Sound to play instead of starting a conversation when a wake word is heard without a network link or internet; empty = silent",
+    )
+    parser.add_argument(
+        "--internet-check-targets",
+        default="1.1.1.1:443,8.8.8.8:53",
+        help="host:port comma-separated, checked by TCP connect in the background: no target reachable = no internet; empty = off",
+    )
+    parser.add_argument("--internet-check-interval", type=float, default=15.0, help="Seconds between internet checks")
+    parser.add_argument("--internet-check-timeout", type=float, default=2.0, help="Seconds one TCP connect of the internet check may take")
+    parser.add_argument(
+        "--internet-check-failures",
+        type=int,
+        default=2,
+        help="Checks in a row that reach no target before the satellite counts the internet as down (one success = up)",
     )
     parser.add_argument(
         "--button-double-press-sound",
@@ -504,11 +523,19 @@ async def main() -> None:
     stop_model = load_stop_model(wake_word_dirs, args.stop_model)
     assert stop_model is not None
 
+    internet = InternetMonitor(
+        parse_targets(args.internet_check_targets),
+        interval_s=args.internet_check_interval,
+        failures_offline=args.internet_check_failures,
+        timeout_s=args.internet_check_timeout,
+    )
+
     state = ServerState(
         name=device_name,
         friendly_name=friendly_name,
         network_interface=network_interface,
         link_up=functools.partial(has_link, network_interface),
+        internet_up=internet.is_up,
         mac_address=mac_address,
         ip_address=host_ip_address,
         version=version,
@@ -527,6 +554,7 @@ async def main() -> None:
         mute_sound=args.mute_sound,
         unmute_sound=args.unmute_sound,
         pipeline_ended_sound=args.pipeline_ended_sound,
+        no_internet_sound=args.no_internet_sound,
         button_double_press_sound=args.button_double_press_sound,
         button_triple_press_sound=args.button_triple_press_sound,
         button_long_press_sound=args.button_long_press_sound,
@@ -647,6 +675,7 @@ async def main() -> None:
     # ------------------------------------------------------------------
     if state.arbiter is not None:
         state.arbiter.start(args.arbitration_port)
+    internet.start()
 
     process_audio_thread = threading.Thread(
         target=process_audio,

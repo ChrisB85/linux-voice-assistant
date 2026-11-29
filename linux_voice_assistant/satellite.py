@@ -1051,6 +1051,13 @@ class VoiceSatelliteProtocol(APIServer):
         if not self.state.link_up():
             # Its messages would reach HA only after the reconnect, past HA's duplicate window, next to the satellite that answered
             _LOGGER.warning("Ignoring wake word %s - no network link", wake_word_phrase)
+            self._play_no_internet_sound()
+            return
+
+        if not self.state.internet_up():
+            # HA's cloud speech-to-text would fail only after its own timeout (120 s), so say it now
+            _LOGGER.warning("Ignoring wake word %s - no internet", wake_word_phrase)
+            self._play_no_internet_sound()
             return
 
         _LOGGER.info("Detected wake word: %s", wake_word_phrase)
@@ -1071,6 +1078,15 @@ class VoiceSatelliteProtocol(APIServer):
                 self.state.wakeup_sound,
                 done_callback=lambda: self._on_wakeup_sound_finished(wake_word_phrase),
             )
+
+    def _play_no_internet_sound(self) -> None:
+        """Tell the user a conversation cannot start; nothing goes to HA."""
+        if not self.state.no_internet_sound:
+            return
+        # Keep the pipeline active so the sound can't trigger the wake word.
+        self._pipeline_active = True
+        self.duck()
+        self.state.tts_player.play(self.state.no_internet_sound, done_callback=self._pipeline_ended_sound_finished)
 
     def _start_audio_streaming(self, wake_word_phrase: str) -> None:
         """Start streaming audio during wake sound detection."""

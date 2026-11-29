@@ -216,6 +216,8 @@ class ServerState:
     arbitration_score: str = "level"  # wake_metrics.SCORES key the arbiter claims with
     arbiter: Optional["Arbiter"] = None  # arbitration between satellites that heard one wake word; None = the first to report it wins (HA)
     link_up: Callable[[], bool] = lambda: True  # whether the network link is up (util.has_link); a wake word heard without it starts nothing
+    internet_up: Callable[[], bool] = lambda: True  # whether the internet is reachable (internet.InternetMonitor); a wake word heard without it starts nothing
+    no_internet_sound: str = ""  # played instead of the wake sound when there is no network link or no internet; empty = silent
 
     def broadcast(self, msgs: "Iterable[message.Message]") -> None:
         """Send messages to every connected API client.
