@@ -713,6 +713,7 @@ class VoiceSatelliteProtocol(APIServer):
             self._pipeline_active = True
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START:
+            self._vad_started = True  # the endpointer leaves ending the stream to HA from now on
             self._emit(LVAEvent.SPEECH_DETECTED)
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START:
@@ -730,9 +731,6 @@ class VoiceSatelliteProtocol(APIServer):
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_STT_START:
             self._vad_started = False
-
-        elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START:
-            self._vad_started = True
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,

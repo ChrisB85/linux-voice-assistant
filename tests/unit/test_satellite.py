@@ -782,6 +782,17 @@ class TestPipelineEndedSound:
         sat.state.tts_player.play.assert_called_once()
         assert sat.state.tts_player.play.call_args.args[0] == sat.state.pipeline_ended_sound
 
+    def test_speech_detected_by_home_assistant_keeps_the_stream_open(self, tmp_path):
+        # 2026-12-02 20:02:03 (merge of v2.0.0): HA sent STT_VAD_START, but the endpointer still ended the stream as if HA's VAD never
+        # started ("Short sound at 1.1s followed by silence"), so "odlicz dziesięć sekund" reached HA as "odlicz 10"
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat = make_satellite(tmp_path)
+        sat._emit = MagicMock()
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START, {})
+        assert sat._vad_started is True
+        sat._emit.assert_called_once_with(LVAEvent.SPEECH_DETECTED)
+
     def test_speech_detected_by_home_assistant_is_emitted(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
