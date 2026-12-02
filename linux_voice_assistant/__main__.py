@@ -10,19 +10,35 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, List, Optional, Union
+from typing import List, NoReturn, Optional
 
 import numpy as np
 import soundcard as sc
 from aioesphomeapi.api_pb2 import NumberStateResponse  # type: ignore  # pylint: disable=no-name-in-module
-from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures
+from pymicro_wakeword import MicroWakeWordFeatures
 from pyopen_wakeword import OpenWakeWord, OpenWakeWordFeatures
 
-from .models import Preferences, ServerState, WakeWordType, initial_stop_word_threshold
+from .encryption import encryption_key_path, read_or_create_encryption_key
+from .microphone import (
+    MicrophoneActivity,
+    ReconnectingRecorder,
+    find_input_device,
+    input_device_lines,
+    select_default_microphone,
+    split_input_devices,
+    watch_microphone,
+)
+from .migrations import migrate_preferences
+from .models import DetectionResult, Preferences, ServerState, initial_stop_word_threshold
 from .internet import InternetMonitor, parse_targets
 from .mpv_player import MpvMediaPlayer
+from .network import EsphomeEndpoint, follow_interface_address
 from .peripheral_api import LVAEvent, PeripheralAPIServer
 from .satellite import VoiceSatelliteProtocol
+from .sendspin.bridge import create_sendspin_player, start_sendspin_bridge
+from .startup_paths import check_paths, log_path_errors, required_paths
+from .stop_word import process_stop_word
+from .timers import TimerList
 from .util import (
     has_link,
     get_default_interface,
@@ -30,16 +46,18 @@ from .util import (
     get_esphome_version,
     get_version,
     resolve_mac_address,
+    warn_about_removed_options,
 )
-from .wake_word import find_available_wake_words, load_stop_model, load_wake_models
+from .wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
+from .wake_word_detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
+from .wake_word_names import replace_hidden_wake_words
 from .arbitration import Arbiter, parse_peers
 from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, LevelHistory, format_metrics, SCORES
 from .webrtc import WebRTCProcessor
-from .zeroconf import HomeAssistantZeroconf
+from .zeroconf import start_discovery
 
 _LOGGER = logging.getLogger(__name__)
 
-_MIC_RETRY_DELAY_SECONDS = 2.0
 _LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s:%(name)s:%(message)s"
 _LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 _MODULE_DIR = Path(__file__).parent
@@ -59,12 +77,13 @@ async def main() -> None:
     )
     parser.add_argument(
         "--audio-input-device",
-        help="Name for the audio input device (see --list-input-devices)",
+        help="Name (or a part of it) of the audio input device, see --list-input-devices. Microphones are searched first, then monitor sources. "
+        "Without it, the default input of the audio server is used, or the first microphone if the default input is a monitor source",
     )
     parser.add_argument(
         "--list-input-devices",
         action="store_true",
-        help="List audio input devices and exit",
+        help="List audio input devices (microphones and monitor sources separately) and exit",
     )
     parser.add_argument(
         "--audio-input-block-size",
@@ -81,11 +100,45 @@ async def main() -> None:
         help="mpv name for the music/media output device (defaults to --audio-output-device)",
     )
     parser.add_argument(
+        "--mpv-player-duck-mode",
+        default="duck",
+        choices=("duck", "pause"),
+        help="What the music player does while the assistant talks, an announcement plays or a timer rings: "
+        "duck lowers the volume to 50 %%, pause pauses the music and resumes it afterwards (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--enable-sendspin-bridge",
+        type=int,
+        default=1,
+        choices=(0, 1),
+        help="1 controls a Sendspin player (sendspin-cli, e.g. the Music Assistant Local Audio add-on) through its control socket: "
+        "ducking, media player state, play/pause/stop, volume and mute. 0 turns it off (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--sendspin-control-dir",
+        default="/run/sendspin-cli",
+        help="Directory that holds control.sock, the control socket of the Sendspin player. Nothing is controlled through the socket while it does not exist " "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--sendspin-player-duck-mode",
+        default="pulse",
+        choices=("pulse", "stop", "duck"),
+        help="What happens to the Sendspin player while the assistant talks, an announcement plays or a timer rings: pulse lowers its sound stream "
+        "in PulseAudio/PipeWire to 50 %% (the Local Audio add-on passes this on to its Sendspin group), stop stops it and starts it again afterwards, duck lowers the volume of the whole "
+        "Sendspin group to 50 %% (default: %(default)s)",
+    )
+    parser.add_argument(
         "--list-output-devices",
         action="store_true",
         help="List audio output devices and exit",
     )
-    parser.add_argument("--mic-volume", type=int, default=100, choices=list(range(1, 101)), help="Microphone volume level (1 to 100)")
+    parser.add_argument(
+        "--mic-volume",
+        type=int,
+        default=None,
+        choices=list(range(101)),
+        help="Microphone volume level (0 to 100), overrides the stored value on every start. If not given, the stored value is used, or 100 if none is stored",
+    )
     parser.add_argument("--mic-auto-gain", type=int, default=0, choices=list(range(32)))
     parser.add_argument("--mic-noise-suppression", type=int, default=0, choices=(0, 1, 2, 3, 4))
     parser.add_argument(
@@ -93,13 +146,22 @@ async def main() -> None:
         type=int,
         default=1,
         choices=(1, 2),
-        help="Number of mic channels to capture and stream (1=mono, 2=dual-channel voice)",
+        help="Number of mic channels to capture (1=mono, 2=mic + AEC reference channel); what is streamed to Home Assistant does not depend on it",
+    )
+    parser.add_argument(
+        "--wake-word-root-dir",
+        default=_WAKEWORDS_DIR,
+        help="Root directory of the wake word layout: <origin>/<engine> with origin internal, downloaded or custom and engine microwakeword or openwakeword",
     )
     parser.add_argument(
         "--wake-word-dir",
-        default=[_WAKEWORDS_DIR],
-        action="append",
-        help="Directory with wake word models (.tflite) and configuration (.json)",
+        default=None,
+        help="Removed and ignored, use --wake-word-root-dir",
+    )
+    parser.add_argument(
+        "--download-dir",
+        default=None,
+        help="Removed and ignored, downloaded wake words are stored in <--wake-word-root-dir>/downloaded",
     )
     parser.add_argument(
         "--wake-model",
@@ -107,20 +169,20 @@ async def main() -> None:
         help="File name of the first active wake model",
     )
     parser.add_argument(
+        "--wake-model-2",
+        default="",
+        help="File name of the second active wake model, used only when no wake words are stored yet (empty = no second wake word)",
+    )
+    parser.add_argument(
         "--stop-model",
         default="stop",
         help="File name of the stop model",
     )
     parser.add_argument(
-        "--download-dir",
-        default=_REPO_DIR / "local",
-        help="Directory to download custom wake word models to",
-    )
-    parser.add_argument(
         "--refractory-seconds",
-        default=2.0,
+        default=0.0,
         type=float,
-        help="Seconds before wake word can be activated again",
+        help="Seconds after an accepted wake word during which further detections are blocked (0 = off)",
     )
     parser.add_argument(
         "--continue-conversation-delay",
@@ -227,6 +289,15 @@ async def main() -> None:
         help="Port the application is listening on (default: 6053)",
     )
     parser.add_argument(
+        "--enable-encryption",
+        action="store_true",
+        help="Encrypt the ESPHome API with the key from --encryption-key-file; Home Assistant then needs the same key, clients without it are refused",
+    )
+    parser.add_argument(
+        "--encryption-key-file",
+        help="File holding the encryption key (32 bytes, base64; for example from: openssl rand -base64 32). Default: encryption.key next to the preferences file. Created with a new random key if it does not exist",
+    )
+    parser.add_argument(
         "--enable-thinking-sound",
         action="store_true",
         help="Enable thinking sound on startup",
@@ -253,9 +324,23 @@ async def main() -> None:
         help="Volume change per button press, 0.0–1.0 (default: %(default)s)",
     )
     parser.add_argument(
+        "--enable-remote-unmute",
+        type=int,
+        choices=(0, 1),
+        default=1,
+        help="1: Home Assistant can mute and unmute, like a peripheral (default: %(default)s). 0: only a peripheral can unmute; Home Assistant only shows the mute state.",
+    )
+    parser.add_argument(
         "--disable-peripheral-api",
         action="store_true",
         help="Disable the peripheral WebSocket API entirely",
+    )
+    parser.add_argument(
+        "--enable-zeroconf",
+        type=int,
+        choices=(0, 1),
+        default=1,
+        help="Announce LVA via mDNS (default: %(default)s). Set 0 to not announce it: Home Assistant then no longer discovers it automatically, add it manually with the host IP address and --port.",
     )
     parser.add_argument(
         "--peripheral-startup-wait",
@@ -327,7 +412,7 @@ async def main() -> None:
     parser.add_argument(
         "--output-only",
         action="store_true",
-        help="Enable output only mode",
+        help="Enable output only mode. The microphone is optional: without one, LVA runs without recording (no wake word, no stop word)",
     )
     args = parser.parse_args()
 
@@ -343,8 +428,8 @@ async def main() -> None:
     if args.list_input_devices:
         print("Audio Input devices:")
         print("=" * 13)
-        for idx, mic in enumerate(sc.all_microphones()):
-            print(f"[{idx}]", mic.name)
+        for line in input_device_lines(split_input_devices(sc.all_microphones(include_loopback=True))):
+            print(line)
         return
 
     if args.list_output_devices:
@@ -400,19 +485,43 @@ async def main() -> None:
 
     device_name = f"lva-{mac_address_clean}"
 
+    # Resolve and check the preferences and encryption key paths
+    preferences_path = Path(args.preferences_file)
+    key_path = encryption_key_path(args.encryption_key_file, preferences_path)
+
+    path_errors = check_paths(
+        required_paths(
+            preferences_path=preferences_path,
+            encryption_enabled=args.enable_encryption,
+            encryption_key_path=key_path,
+        )
+    )
+    if path_errors:
+        log_path_errors(path_errors)
+        _LOGGER.error("Cannot use the preferences or encryption key file, app stopped.")
+        sys.exit(1)
+
+    # Resolve encryption key
+    noise_psk: Optional[bytes] = None
+    if args.enable_encryption:
+        noise_psk = read_or_create_encryption_key(key_path)
+        if noise_psk is None:
+            _LOGGER.error("Cannot use the encryption key file %s, app stopped.", key_path)
+            sys.exit(1)
+        _LOGGER.info("API encryption: enabled (key file %s)", key_path)
+    else:
+        _LOGGER.info("API encryption: disabled (plaintext)")
+
     _LOGGER.info("Device name: %s", device_name)
 
     # Resolve version
     version = get_version()
     _LOGGER.info("Version: %s", version)
+    warn_about_removed_options(args.wake_word_dir, args.download_dir)
 
     # Resolve esphome version
     esphome_version = get_esphome_version()
     _LOGGER.info("ESPHome api version: %s", esphome_version)
-
-    # Resolve download dir
-    args.download_dir = Path(args.download_dir)
-    args.download_dir.mkdir(parents=True, exist_ok=True)
 
     # Resolve microphone
     if args.audio_input_device is not None:
@@ -421,16 +530,11 @@ async def main() -> None:
         except ValueError:
             pass
 
-        try:
-            mic = sc.get_microphone(args.audio_input_device)
-        except IndexError:
-            _LOGGER.error("Audio input device %r not found.", args.audio_input_device)
-            _LOGGER.error("Available input devices:")
-            for idx, available_mic in enumerate(sc.all_microphones()):
-                _LOGGER.error("  [%d] %s", idx, available_mic.name)
-            sys.exit(1)
+        mic = find_input_device(args.audio_input_device, sc.get_microphone, required=not args.output_only)
     else:
-        mic = sc.default_microphone()
+        mic = select_default_microphone(_default_input(), split_input_devices(sc.all_microphones(include_loopback=True)), required=not args.output_only)
+    if mic is None and not args.output_only:
+        _exit_with_input_devices()
 
     # Validate output devices, mpv silently accepts unknown names
     for output_device in (args.audio_output_device, args.music_output_device):
@@ -442,47 +546,34 @@ async def main() -> None:
             sys.exit(1)
 
     # Load available wake words
-    wake_word_dirs = [Path(ww_dir) for ww_dir in args.wake_word_dir]
+    wake_word_root = Path(args.wake_word_root_dir)
+    loaded_wake_words = load_available_wake_words(wake_word_root, args.stop_model)
+    if loaded_wake_words is None:
+        _LOGGER.error("Cannot use the wake word directories below %s, app stopped.", wake_word_root)
+        sys.exit(1)
 
-    # If the operator explicitly pointed --wake-word-dir (or the WAKE_WORD_DIR
-    # env var) at the openWakeWord subdirectory, prefer resolving --wake-model
-    # to an openWakeWord model of the same name instead of a same-named
-    # microWakeWord one. Checked before the automatic dirs below are appended,
-    # since those always include the openWakeWord path and would otherwise
-    # make every configuration look like an openWakeWord preference.
-    preferred_wake_word_type = WakeWordType.OPEN_WAKE_WORD if any("openwakeword" in str(ww_dir).lower() for ww_dir in wake_word_dirs) else None
-
-    # openWakeWord models ship in their own subdirectory under the default
-    # wakewords dir. find_available_wake_words() only globs the top level of
-    # each directory it's given, so this must be added explicitly or the OWW
-    # models never get discovered (and never show up in the HA dropdown).
-    # Appended after the user-specified dirs so OWW entries are inserted
-    # (and therefore displayed) after the microWakeWord ones.
-    oww_dir = _WAKEWORDS_DIR / "openWakeWord"
-    if oww_dir not in wake_word_dirs:
-        wake_word_dirs.append(oww_dir)
-
-    wake_word_dirs.append(args.download_dir / "external_wake_words")
-    available_wake_words = find_available_wake_words(wake_word_dirs, args.stop_model)
+    available_wake_words = loaded_wake_words.available
 
     # Load preferences
-    preferences_path = Path(args.preferences_file)
     if preferences_path.exists():
         _LOGGER.debug("Loading preferences: %s", preferences_path)
         with open(preferences_path, "r", encoding="utf-8") as preferences_file:
             preferences_dict = json.load(preferences_file)
             preferences = Preferences.from_dict(preferences_dict)
     else:
+        _LOGGER.info("No preferences file found, creating it with the defaults: %s", preferences_path)
         preferences = Preferences()
+        preferences.save(preferences_path)
+
+    migrated_preferences = migrate_preferences(preferences, available_wake_words)
+    if migrated_preferences != preferences:
+        preferences = migrated_preferences
+        preferences.save(preferences_path)
 
     # Load volume from preferences on startup, and ensure it's between 0.0 and 1.0
     initial_volume = preferences.volume if preferences.volume is not None else 1.0
     initial_volume = max(0.0, min(1.0, float(initial_volume)))
     preferences.volume = initial_volume
-
-    # Load stop word sensitivity from preferences on startup, and ensure it's between 0.0 and 1.0
-    initial_threshold = initial_stop_word_threshold(preferences.stop_word_sensitivity)
-    preferences.stop_word_sensitivity = initial_threshold
 
     # Load button-lock state from preferences on startup. This must happen
     # before ServerState is constructed (and therefore before the peripheral
@@ -492,6 +583,9 @@ async def main() -> None:
     # snapshot or a later button_lock_changed event, and nothing re-sends
     # a corrected snapshot after the fact.
     initial_button_controls_locked = bool(preferences.button_controls_locked)
+
+    # The stored mute state must be in place before the first peripheral snapshot and the Mute switch are built, for the same reason.
+    initial_muted = bool(preferences.muted)
 
     if args.enable_thinking_sound:
         preferences.thinking_sound = 1
@@ -503,7 +597,7 @@ async def main() -> None:
             _LOGGER.exception("Extras for webrtc are not installed")
             sys.exit(1)
 
-    if args.mic_volume > 0.0:
+    if args.mic_volume is not None:
         preferences.mic_volume = args.mic_volume
     if args.mic_auto_gain > 0:
         preferences.mic_auto_gain = args.mic_auto_gain
@@ -511,17 +605,43 @@ async def main() -> None:
     if args.mic_noise_suppression > 0:
         preferences.mic_noise_suppression = args.mic_noise_suppression
 
+    stored_wake_word_ids = wake_word_ids_for_selections(preferences.active_wake_words, available_wake_words)
+    active_wake_word_ids = replace_hidden_wake_words(stored_wake_word_ids, available_wake_words)
+    if active_wake_word_ids != stored_wake_word_ids:
+        preferences.active_wake_words = wake_word_selections_for_ids(active_wake_word_ids, available_wake_words)
+        preferences.save(preferences_path)
+
     # Load wake/stop models
-    wake_models, active_wake_words, fallback_used = load_wake_models(
+    wake_models, wake_word_slots, default_wake_words_loaded = load_wake_models(
         available_wake_words,
-        [word for word in preferences.active_wake_words if word is not None],
-        args.wake_model,
-        preferred_type=preferred_wake_word_type,
+        [word for word in active_wake_word_ids if word is not None],
+        first_default_wake_word_id=args.wake_model,
+        second_default_wake_word_id=args.wake_model_2,
     )
 
+    if default_wake_words_loaded:
+        preferences.default_wake_words_pending = True
+
     # TODO: allow openWakeWord for "stop"
-    stop_model = load_stop_model(wake_word_dirs, args.stop_model)
+    stop_model = load_stop_model(list(reversed(loaded_wake_words.dirs)), args.stop_model)
     assert stop_model is not None
+
+    # Sensitivities come from the preferences; missing ones are taken from the model files and stored
+    initial_threshold = initial_stop_word_threshold(preferences.stop_word_sensitivity, stop_model.probability_cutoff)
+    wake_word_layout: List[Optional[str]] = list(wake_word_slots) if default_wake_words_loaded else active_wake_word_ids
+    first_sensitivity, second_sensitivity = stored_slot_sensitivities(
+        active_wake_word_ids,
+        wake_word_layout,
+        available_wake_words,
+        first_sensitivity=preferences.wake_word_1_sensitivity,
+        second_sensitivity=preferences.wake_word_2_sensitivity,
+    )
+    sensitivities = (initial_threshold, first_sensitivity, second_sensitivity)
+    if sensitivities != (preferences.stop_word_sensitivity, preferences.wake_word_1_sensitivity, preferences.wake_word_2_sensitivity):
+        preferences.stop_word_sensitivity, preferences.wake_word_1_sensitivity, preferences.wake_word_2_sensitivity = sensitivities
+        preferences.save(preferences_path)
+
+    sendspin_player, sendspin_stream_ducker = create_sendspin_player(args.enable_sendspin_bridge == 1, args.sendspin_control_dir, args.sendspin_player_duck_mode, preferences)
 
     internet = InternetMonitor(
         parse_targets(args.internet_check_targets),
@@ -543,15 +663,17 @@ async def main() -> None:
         entities=[],
         available_wake_words=available_wake_words,
         wake_words=wake_models,
-        active_wake_words=active_wake_words,
+        active_wake_words=set(wake_word_slots),
         stop_word=stop_model,
-        music_player=MpvMediaPlayer(device=args.music_output_device or args.audio_output_device),
-        tts_player=MpvMediaPlayer(device=args.audio_output_device),
+        music_player=MpvMediaPlayer(device=args.music_output_device or args.audio_output_device, name="music", duck_mode=args.mpv_player_duck_mode),
+        tts_player=MpvMediaPlayer(device=args.audio_output_device, name="tts"),
+        sendspin_player=sendspin_player,
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
         timer_finished_sound=args.timer_finished_sound,
         processing_sound=args.processing_sound,
         mute_sound=args.mute_sound,
+        noise_psk=noise_psk,
         unmute_sound=args.unmute_sound,
         pipeline_ended_sound=args.pipeline_ended_sound,
         no_internet_sound=args.no_internet_sound,
@@ -561,13 +683,16 @@ async def main() -> None:
         continue_conversation_sound=(args.wakeup_sound if args.continue_conversation_sound is None else args.continue_conversation_sound),
         preferences=preferences,
         preferences_path=preferences_path,
+        timers=TimerList.from_dicts(preferences.timers),
         refractory_seconds=args.refractory_seconds,
         continue_conversation_delay=args.continue_conversation_delay,
         output_only=args.output_only,
-        download_dir=args.download_dir,
+        wake_word_root=wake_word_root,
         volume=initial_volume,
         stop_word_threshold=initial_threshold,
         button_controls_locked=initial_button_controls_locked,
+        muted=initial_muted,
+        remote_unmute_enabled=args.enable_remote_unmute == 1,
         mic_volume=preferences.mic_volume,
         follow_up_timeout=preferences.follow_up_timeout,
         listen_timeout=preferences.listen_timeout,
@@ -584,17 +709,17 @@ async def main() -> None:
                  if args.arbitration_peers else None),
     )
 
-    if fallback_used:
+    if default_wake_words_loaded:
         # Fallback to the default model was used, save as active wake words
-        _LOGGER.debug("Fallback was used, save default wake words in Preferences.")
-        state.preferences.active_wake_words = list(active_wake_words)
-        state.active_wake_words = active_wake_words
+        _LOGGER.debug("Default wake words loaded, saving them in the preferences")
+        state.preferences.active_wake_words = wake_word_selections_for_ids(list(wake_word_slots), available_wake_words)
+        state.active_wake_words = set(wake_word_slots)
         state.wake_words = wake_models
-        state.save_preferences()
+        state.preferences.save(state.preferences_path)
         state.wake_words_changed = True
 
-    if args.enable_thinking_sound or args.mic_auto_gain or args.mic_noise_suppression:
-        state.save_preferences()
+    if args.enable_thinking_sound or args.mic_volume is not None or args.mic_auto_gain or args.mic_noise_suppression:
+        state.preferences.save(state.preferences_path)
 
     initial_volume_percent = int(round(initial_volume * 100))
     state.music_player.set_volume(initial_volume_percent)
@@ -677,21 +802,27 @@ async def main() -> None:
         state.arbiter.start(args.arbitration_port)
     internet.start()
 
-    process_audio_thread = threading.Thread(
-        target=process_audio,
-        args=(state, mic, args.audio_input_block_size),
-        daemon=True,
-    )
-    process_audio_thread.start()
+    process_audio_thread: Optional[threading.Thread] = None
+    microphone_watchdog: Optional[asyncio.Task] = None
+    if mic is not None:
+        microphone_activity = MicrophoneActivity()
+        process_audio_thread = threading.Thread(
+            target=process_audio,
+            args=(state, mic, args.audio_input_block_size, microphone_activity),
+            daemon=True,
+        )
+        process_audio_thread.start()
+        microphone_watchdog = loop.create_task(watch_microphone(microphone_activity, mic.name, _exit_without_microphone))
 
     # Auto discovery (zeroconf, mDNS)
-    discovery = HomeAssistantZeroconf(
+    discovery = await start_discovery(
+        enabled=args.enable_zeroconf == 1,
         port=args.port,
         name=state.name,
         mac_address=state.mac_address,
         host_ip_address=host_ip_address,
+        encrypted=noise_psk is not None,
     )
-    await discovery.register_server()
 
     # ------------------------------------------------------------------
     # Start peripheral API and signal "getting started" to peripherals
@@ -714,14 +845,39 @@ async def main() -> None:
             )
             await asyncio.sleep(args.peripheral_startup_wait)
 
+    countdown = loop.create_task(state.timer_alarm.run_countdown())
+    sendspin_stream_ducking = start_sendspin_bridge(state, sendspin_stream_ducker)
+
+    endpoint = EsphomeEndpoint(
+        state=state,
+        bound_ip=host_ip_address,
+        server=server,  # type: ignore[arg-type]
+        discovery=discovery,
+        listen=lambda ip_address: loop.create_server(lambda: VoiceSatelliteProtocol(state), host=ip_address, port=args.port),
+    )
+
     try:
-        async with server:  # type: ignore[union-attr]
-            _LOGGER.info("Server started (host=%s, port=%s)", host_ip_address, args.port)
+        _LOGGER.info("Server started (host=%s, port=%s)", host_ip_address, args.port)
+        if network_interface and not args.host:
+            await follow_interface_address(
+                interface=network_interface,
+                bound_ip=host_ip_address,
+                client_disconnected=state.client_disconnected,
+                apply=endpoint.apply,
+            )
+        else:
             await server.serve_forever()  # type: ignore[union-attr]
     except KeyboardInterrupt:
         pass
     finally:
-        process_audio_thread.join()
+        if microphone_watchdog is not None:
+            microphone_watchdog.cancel()
+        countdown.cancel()
+        if sendspin_stream_ducking is not None:
+            sendspin_stream_ducking.cancel()
+        await endpoint.close()
+        if process_audio_thread is not None:
+            process_audio_thread.join()
         if peripheral_api is not None:
             await peripheral_api.stop()
 
@@ -779,11 +935,18 @@ def _setup_logging(args: argparse.Namespace) -> None:
 # -----------------------------------------------------------------------------
 
 
-def process_audio(state: ServerState, mic, block_size: int):
-    """Process audio chunks from the microphone."""
+def process_audio(state: ServerState, mic, block_size: int, microphone_activity: MicrophoneActivity):
+    """
+    Process audio chunks from the microphone.
+    :param state: Shared server state.
+    :param mic: soundcard microphone to record from.
+    :param block_size: Frames per recorded block.
+    :param microphone_activity: Receives every wait for the microphone, for the microphone watchdog.
+    """
     n_channels = state.audio_input_channels
 
-    wake_words: List[Union[MicroWakeWord, OpenWakeWord]] = []
+    wake_words: List[ActiveWakeWord] = []
+    wake_words_refreshed = False
     micro_features: Optional[MicroWakeWordFeatures] = None
     micro_inputs: List[np.ndarray] = []
 
@@ -796,10 +959,12 @@ def process_audio(state: ServerState, mic, block_size: int):
     # the arbitration needs the word and the room before it (wake_snr); the log may ask for more
     history_s = max(state.wake_metrics_seconds, (DEFAULT_WORD_MS + DEFAULT_NOISE_MS) / 1000 if state.arbiter is not None else 0)
     levels = LevelHistory(state.wake_metrics_frame_ms, history_s) if history_s > 0 else None
+    stop_word_running = False
+    wake_word_running = False
 
     try:
         _LOGGER.debug("Opening audio input device: %s", mic.name)
-        with _ReconnectingRecorder(mic, n_channels, block_size) as mic_in:
+        with ReconnectingRecorder(mic, n_channels, block_size, microphone_activity) as mic_in:
             while True:
                 # Shape: (block_size, n_channels) for stereo, (block_size, 1) for mono.
                 raw = mic_in.record(block_size)  # float32, range [-1, 1]
@@ -818,6 +983,8 @@ def process_audio(state: ServerState, mic, block_size: int):
 
                 # Primary channel drives WebRTC and wake-word detection.
                 audio_chunk = channel_chunks[0]
+                # Save raw before any processing
+                audio_chunk_unprocessed = channel_chunks[0]
                 agc = state.preferences.mic_auto_gain or 0
                 ns = state.preferences.mic_noise_suppression or 0
 
@@ -830,44 +997,20 @@ def process_audio(state: ServerState, mic, block_size: int):
                     if not audio_chunk:
                         continue
 
-                if state.satellite is None or not hasattr(state.satellite, "_is_streaming_audio"):
+                satellite = state.satellite if hasattr(state.satellite, "_is_streaming_audio") else None
+                # Without Home Assistant only the stop word of a ringing timer is listened for
+                if satellite is None and not state.timer_alarm.ringing:
                     continue
 
                 # WAKE WORD
-                if (not wake_words) or (state.wake_words_changed and state.wake_words):
+                if wake_words_need_refresh(state, wake_words_refreshed):
                     # Update list of wake word models to process
                     state.wake_words_changed = False
-                    wake_words = [ww for ww_id, ww in state.wake_words.items() if ww_id in state.active_wake_words]
+                    wake_words = select_active_wake_words(state)
+                    wake_words_refreshed = True
 
-                    # TODO: Load default stop word value from json into state and preferences missing.
-
-                    has_oww = False
-                    for idx, wake_word in enumerate(wake_words):
-
-                        # Load default threshold from model json
-                        wake_word_id = next((ww_id for ww_id, ww in state.wake_words.items() if ww is wake_word), "")
-                        available_word = state.available_wake_words.get(wake_word_id)
-                        # _LOGGER.debug("word= %s", state.available_wake_words.get(wake_word_id))
-                        default_threshold = available_word.probability_cutoff if available_word else 0.7
-                        _LOGGER.debug("Using default threshold %.3f for wake word '%s' from model config", default_threshold, wake_word_id)
-                        # Check preferences override
-                        if idx == 0:
-                            old_val = state.wake_word_1_threshold
-                            if state.preferences.wake_word_1_sensitivity is not None:
-                                state.wake_word_1_threshold = state.preferences.wake_word_1_sensitivity
-                            else:
-                                state.wake_word_1_threshold = default_threshold
-                            _LOGGER.debug("Wake Word 1 threshold set to %.3f (was %.3f, preferences: %s)", state.wake_word_1_threshold, old_val, state.preferences.wake_word_1_sensitivity)
-                        elif idx == 1:
-                            old_val = state.wake_word_2_threshold
-                            if state.preferences.wake_word_2_sensitivity is not None:
-                                state.wake_word_2_threshold = state.preferences.wake_word_2_sensitivity
-                            else:
-                                state.wake_word_2_threshold = default_threshold
-                            _LOGGER.debug("Wake Word 2 threshold set to %.3f (was %.3f, preferences: %s)", state.wake_word_2_threshold, old_val, state.preferences.wake_word_2_sensitivity)
-
-                        if isinstance(wake_word, OpenWakeWord):
-                            has_oww = True
+                    apply_sensitivities(state, wake_words)
+                    has_oww = any(isinstance(word.model, OpenWakeWord) for word in wake_words)
 
                     # Sync entity states after threshold values were updated
                     if state.satellite is not None:
@@ -917,100 +1060,60 @@ def process_audio(state: ServerState, mic, block_size: int):
                         oww_features = OpenWakeWordFeatures.from_builtin()
 
                 try:
-                    # Both channels travel in one message: data=ch0 (enhanced), data2=ch1 (raw reference)
-                    audio_chunk_2 = channel_chunks[1] if n_channels >= 2 else None
-                    state.satellite.handle_audio(audio_chunk, audio_chunk_2)
+                    # data=ch0 (after WebRTC gain/noise suppression), data2=ch0 before any WebRTC processing
+                    audio_chunk_2 = audio_chunk_unprocessed
+                    if satellite is not None:
+                        satellite.handle_audio(audio_chunk, audio_chunk_2)
 
                     assert micro_features is not None
                     micro_inputs.clear()
                     micro_inputs.extend(micro_features.process_streaming(audio_chunk))
 
-                    if has_oww:
-                        assert oww_features is not None
-                        oww_inputs.clear()
-                        oww_inputs.extend(oww_features.process_streaming(audio_chunk))
+                    wake_word_running = gate_wake_words(wake_words, oww_features, satellite is None or satellite.pipeline_active, wake_word_running)
+                    if wake_word_running and satellite is not None:
+                        if has_oww:
+                            assert oww_features is not None
+                            oww_inputs.clear()
+                            oww_inputs.extend(oww_features.process_streaming(audio_chunk))
 
-                    for wake_word_index, wake_word in enumerate(wake_words):
-                        activated = False
-                        probability: Optional[float] = None
+                        now = time.monotonic()
+                        detections, last_active = process_wake_words(state, wake_words, micro_inputs, oww_inputs, last_active, now)
+                        for wake_word, detection in detections:
+                            _on_wake_word(state, satellite, wake_word, detection, levels)
 
-                        # Set dynamic threshold depending on wake word index
-                        if wake_word_index == 0:
-                            threshold = state.wake_word_1_threshold
-                            # _LOGGER.debug("Set wake word %d probability cutoff to %.3f", wake_word_index+1, state.wake_word_1_threshold)
-                        elif wake_word_index == 1:
-                            threshold = state.wake_word_2_threshold
-                            # _LOGGER.debug("Set wake word %d probability cutoff to %.3f", wake_word_index+1, state.wake_word_2_threshold)
-                        else:
-                            threshold = 0.7
-                            # _LOGGER.debug("Set wake word %d probability cutoff to fallback value 0.7", wake_word_index+1)
-
-                        if isinstance(wake_word, MicroWakeWord):
-                            # No debugging when no detection
-                            wake_word.debug_probabilities = False
-
-                            # set microWakeWord cutoff
-                            wake_word.probability_cutoff = threshold
-
-                            for micro_input in micro_inputs:
-                                if wake_word.process_streaming(micro_input):
-                                    wake_word.debug_probabilities = True
-                                    activated = True
-                                    window = getattr(wake_word, "_probabilities", None)  # the sliding window the detection averaged
-                                    probability = sum(window) / len(window) if window else None
-                        elif isinstance(wake_word, OpenWakeWord):
-                            for oww_input in oww_inputs:
-                                for prob in wake_word.process_streaming(oww_input):
-                                    if prob > threshold:
-                                        probability = prob
-                                        _LOGGER.debug("Wake word '%s' activated (probability %.3f exceeded threshold %.3f)", wake_word.wake_word, prob, threshold)  # type: ignore[attr-defined]
-                                        activated = True
-
-                        if activated and not state.muted:
-                            # Check refractory
-                            now = time.monotonic()
-                            if (last_active is None) or ((now - last_active) > state.refractory_seconds):
-                                if levels is not None and state.wake_metrics_seconds > 0:
-                                    _LOGGER.info(format_metrics(wake_word.wake_word, probability, state.wake_metrics_frame_ms, levels.levels()))  # type: ignore[union-attr]
-                                if state.arbiter is not None and levels is not None:
-                                    score = SCORES[state.arbitration_score](levels.levels(), state.wake_metrics_frame_ms)
-                                    state.arbiter.claim(wake_word.wake_word, score, functools.partial(_wake_if_connected, state, wake_word))  # type: ignore[union-attr]
-                                else:
-                                    state.satellite.wakeup(wake_word)
-                                last_active = now
-
-                    # Always process to keep state correct
-                    stopped = False
-
-                    # No debugging when no detection
-                    state.stop_word.debug_probabilities = False
-
-                    # Apply stop word sensitivity threshold
-                    state.stop_word.probability_cutoff = state.stop_word_threshold
-                    # _LOGGER.debug("Set stop word probability cutoff to %.3f", state.stop_word_threshold)
-                    for micro_input in micro_inputs:
-                        if state.stop_word.process_streaming(micro_input):
-                            state.stop_word.debug_probabilities = True
-                            stopped = True
+                    stopped, stop_word_running = process_stop_word(state, micro_inputs, stop_word_running)
 
                     if stopped and (state.stop_word.id in state.active_wake_words) and not state.muted:
                         _LOGGER.info("Stop word detected")
-                        state.satellite.stop()
+                        if satellite is not None:
+                            satellite.stop()
+                        else:
+                            state.timer_alarm.stop_ringing()
                 except Exception:  # pylint: disable=broad-except
                     _LOGGER.exception("Unexpected error handling audio")
     except Exception:  # pylint: disable=broad-except
         _LOGGER.exception("Unexpected error processing audio, stopping because no audio can be recorded anymore")
-        logging.shutdown()
-        os._exit(1)  # pylint: disable=protected-access
+        _exit_without_microphone()
 
 
 # -----------------------------------------------------------------------------
 
 
-def _wake_if_connected(state: ServerState, wake_word) -> None:
+def _on_wake_word(state: ServerState, satellite, wake_word, detection: DetectionResult, levels: Optional[LevelHistory]) -> None:
+    """Log the wake word's microphone levels, then wake now or let the arbitration between satellites decide."""
+    if levels is not None and state.wake_metrics_seconds > 0:
+        _LOGGER.info(format_metrics(wake_word.wake_word, detection.score, state.wake_metrics_frame_ms, levels.levels()))
+    if state.arbiter is not None and levels is not None:
+        score = SCORES[state.arbitration_score](levels.levels(), state.wake_metrics_frame_ms)
+        state.arbiter.claim(wake_word.wake_word, score, functools.partial(_wake_if_connected, state, wake_word, detection))
+    else:
+        satellite.wakeup(wake_word, detection)
+
+
+def _wake_if_connected(state: ServerState, wake_word, detection: Optional[DetectionResult] = None) -> None:
     """The arbitration's winner starts the conversation, if Home Assistant is still connected when the window ends."""
     if state.satellite is not None:
-        state.satellite.wakeup(wake_word)
+        state.satellite.wakeup(wake_word, detection)
 
 
 def _float_to_pcm16(samples: np.ndarray, scalar: float) -> bytes:
@@ -1025,83 +1128,27 @@ def _float_to_pcm16(samples: np.ndarray, scalar: float) -> bytes:
     return scaled.astype("<i2").tobytes()
 
 
-class _ReconnectingRecorder:
-    """Microphone recorder that reopens its stream when the audio server reports a failure."""
+def _default_input():
+    """Default input of the audio server, or None if it reports none (no input devices, or the default is gone)."""
+    try:
+        return sc.default_microphone()
+    except Exception as err:  # pylint: disable=broad-except
+        _LOGGER.debug("The audio server reports no usable default input: %r", err)
+        return None
 
-    def __init__(self, mic, n_channels: int, block_size: int) -> None:
-        """
-        :param mic: soundcard microphone to record from.
-        :param n_channels: Number of channels to record.
-        :param block_size: Frames per recorded block.
-        """
-        self._mic = mic
-        self._n_channels = n_channels
-        self._block_size = block_size
-        self._recorder: Any = None
 
-    def __enter__(self) -> "_ReconnectingRecorder":
-        self._open()
-        return self
+def _exit_with_input_devices() -> NoReturn:
+    """Log the available input devices and exit, so that Docker or systemd tries again."""
+    _LOGGER.error("Available input devices:")
+    for line in input_device_lines(split_input_devices(sc.all_microphones(include_loopback=True))):
+        _LOGGER.error("%s", line)
+    sys.exit(1)
 
-    def __exit__(self, *exc_info) -> None:
-        self._close()
 
-    def record(self, frames: int) -> np.ndarray:
-        """
-        Record a block, reopening the microphone stream if it failed.
-        :param frames: Number of frames to record.
-        """
-        try:
-            return self._recorder.record(frames)  # type: ignore[no-any-return]
-        except RuntimeError as err:
-            self._recover(err)
-            return self._recorder.record(frames)  # type: ignore[no-any-return]
-
-    def _open(self) -> None:
-        self._recorder = self._mic.recorder(samplerate=16000, channels=self._n_channels, blocksize=self._block_size)
-        self._recorder.__enter__()  # pylint: disable=unnecessary-dunder-call
-
-    def _close(self) -> None:
-        recorder, self._recorder = self._recorder, None
-        if recorder is not None:
-            try:
-                recorder.__exit__(None, None, None)
-            except Exception:  # pylint: disable=broad-except
-                _LOGGER.debug("Ignoring error while closing failed microphone stream", exc_info=True)
-
-    def _recover(self, err: Exception) -> None:
-        """
-        Reopen the microphone stream immediately and, if that fails, once more after a short delay.
-        :param err: Error that interrupted recording.
-        """
-        name = getattr(self._mic, "name", self._mic)
-        _LOGGER.error(
-            "Recording from microphone '%s' failed: %s. The device may have been suspended, unplugged or the audio server restarted. Trying to reconnect...",
-            name,
-            err,
-        )
-        last_err: Exception = err
-        for attempt in (1, 2):
-            if attempt == 2:
-                time.sleep(_MIC_RETRY_DELAY_SECONDS)
-            self._close()
-            try:
-                self._refresh_mic()
-                self._open()
-                _LOGGER.info("Microphone '%s' reconnected (attempt %d)", name, attempt)
-                return
-            except Exception as open_err:  # pylint: disable=broad-except
-                last_err = open_err
-                _LOGGER.warning("Reconnecting microphone '%s' failed (attempt %d): %s", name, attempt, open_err)
-
-        self._close()
-        raise RuntimeError(f"Microphone '{name}' did not recover after 2 reconnect attempts: {last_err}") from last_err
-
-    def _refresh_mic(self) -> None:
-        """Look up the microphone again, because the device object can be stale after a suspend or replug."""
-        mic_id = getattr(self._mic, "id", None)
-        if mic_id is not None:
-            self._mic = sc.get_microphone(mic_id)
+def _exit_without_microphone() -> None:
+    """Exit the whole process at once, so that Docker or systemd restarts it with a working microphone."""
+    logging.shutdown()
+    os._exit(1)  # pylint: disable=protected-access
 
 
 def run():
