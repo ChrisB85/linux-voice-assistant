@@ -156,3 +156,33 @@ def test_one_repeat_sends_a_single_datagram():
 
 def test_peers_are_parsed_with_the_default_port():
     assert parse_peers("127.0.0.1, 127.0.0.2:7000,", 6056) == [("127.0.0.1", 6056), ("127.0.0.2", 7000)]
+
+
+def test_detections_of_the_same_word_during_its_window_make_one_claim():
+    # 2026-12-02 19:57:09 (v2.0.0, refractory 0 by default): one "Okay Nabu" was detected in 5 audio chunks before the pipeline started,
+    # so 5 claims went out and 5 windows were decided
+    r = Rig()
+    r.claim(-27.0)
+    r.now += 0.05
+    r.claim(-27.0)
+    assert len(r.sent) == 1
+    r.end()
+    assert r.won == 1
+
+
+def test_a_new_claim_after_the_window_is_decided():
+    r = Rig()
+    r.claim(-27.0)
+    r.end()
+    r.now += 5
+    r.claim(-27.0)
+    r.end()
+    assert len(r.sent) == 2
+    assert r.won == 2
+
+
+def test_another_word_during_the_window_is_claimed():
+    r = Rig()
+    r.claim(-27.0, word="Alexa")
+    r.claim(-27.0, word="Okay Nabu")
+    assert len(r.sent) == 2

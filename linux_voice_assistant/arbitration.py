@@ -75,6 +75,8 @@ class Arbiter:
         self._schedule = schedule or _timer
         self._claims: Deque[Claim] = deque(maxlen=_MAX_CLAIMS)
         self._lock = threading.Lock()
+        # Words whose window is still open: further detections of the same utterance must not claim again (v2 has no refractory by default)
+        self._open: set = set()
         self._sock: Optional[socket.socket] = None
 
     def start(self, port: int) -> None:
@@ -118,6 +120,10 @@ class Arbiter:
         if score is None or not self.peers:
             on_win()
             return
+        with self._lock:
+            if word in self._open:
+                return
+            self._open.add(word)
         own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12])
         packet = json.dumps({"name": own.name, "word": own.word, "score": own.score, "id": own.id}).encode()
         self._send_to_peers(packet)
@@ -135,6 +141,7 @@ class Arbiter:
 
     def _decide(self, own: Claim, on_win: Callable[[], None]) -> None:
         with self._lock:
+            self._open.discard(own.word)
             rivals = [c for c in self._claims if c.word == own.word and abs(c.t - own.t) <= self.window_s]
         winner = next((c for c in sorted(rivals, key=lambda c: (-c.score, c.name)) if beats(c, own)), None)
         if winner is None:
