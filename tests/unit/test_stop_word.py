@@ -158,3 +158,44 @@ class TestStopWordSequence:
         assert running is True
         assert state.stop_word.reset.call_count == 2
         assert state.stop_word.process_streaming_prob.call_count == 6
+
+
+class TestStopWordPeakLog:
+    """2026-12-02 20:06: "stop" shouted during a ringing timer did nothing and the log had no trace of how close the model came."""
+
+    def test_peak_below_the_threshold_is_logged_when_the_stop_word_ends(self, tmp_path, caplog):
+        state = make_state(tmp_path)
+        state.stop_word_threshold = 0.85
+        activate(state)
+        state.stop_word.process_streaming_prob.side_effect = [0.1, 0.62, 0.3, 0.2]
+        _, running = process_stop_word(state, make_inputs(2), running=False)
+        _, running = process_stop_word(state, make_inputs(2), running=running)
+        deactivate(state)
+        with caplog.at_level("INFO", logger="linux_voice_assistant.stop_word"):
+            process_stop_word(state, make_inputs(), running=running)
+        assert "Stop word not detected, peak probability 0.620 (threshold 0.850)" in caplog.text
+
+    def test_detection_logs_its_probability(self, tmp_path, caplog):
+        state = make_state(tmp_path)
+        state.stop_word_threshold = 0.85
+        activate(state)
+        state.stop_word.process_streaming_prob.side_effect = [0.5, 0.91]
+        with caplog.at_level("INFO", logger="linux_voice_assistant.stop_word"):
+            stopped, _ = process_stop_word(state, make_inputs(2), running=False)
+        assert stopped
+        assert "Stop word detected, probability 0.910 (threshold 0.850)" in caplog.text
+
+    def test_next_activation_starts_a_new_peak(self, tmp_path, caplog):
+        state = make_state(tmp_path)
+        state.stop_word_threshold = 0.85
+        activate(state)
+        state.stop_word.process_streaming_prob.side_effect = [0.7, 0.1]
+        _, running = process_stop_word(state, make_inputs(1), running=False)
+        deactivate(state)
+        _, running = process_stop_word(state, make_inputs(), running=running)
+        activate(state)
+        _, running = process_stop_word(state, make_inputs(1), running=running)
+        deactivate(state)
+        with caplog.at_level("INFO", logger="linux_voice_assistant.stop_word"):
+            process_stop_word(state, make_inputs(), running=running)
+        assert "peak probability 0.100" in caplog.text

@@ -339,6 +339,7 @@ def test_name_announced_after_the_ring_limit(tmp_path):
     alarm.handle_event(_event(FINISHED, seconds_left=0))
     clock.now += 10
     alarm.tick()
+    state.tts_player.play.call_args.kwargs["done_callback"]()  # the last ring plays out
     assert _announced(state) == ["pasta"]
 
 
@@ -400,3 +401,37 @@ def test_ring_resumes_after_the_announcement(tmp_path):
         state.tts_player.is_playing = False
         repeat(*args)
     assert state.tts_player.play.call_count == 2
+
+
+def test_ring_limit_lets_the_ring_sound_finish_before_the_name(tmp_path):
+    # 2026-12-02 19:59:08 and 20:06:42: the limit stopped the player in the middle of a ring and the name cut in at once
+    state, alarm, clock = _named_alarm(tmp_path)
+    alarm.handle_event(_event(FINISHED, seconds_left=0))
+    done = state.tts_player.play.call_args.kwargs["done_callback"]
+    clock.now += 10
+    alarm.tick()
+    assert not alarm.ringing
+    state.tts_player.stop.assert_not_called()
+    state.broadcast.assert_not_called()
+    with patch("linux_voice_assistant.timer_alarm.threading.Timer") as timer:
+        done()
+    timer.assert_not_called()  # no further ring
+    assert _announced(state) == ["pasta"]
+
+
+def test_ring_limit_between_two_rings_announces_at_once(tmp_path):
+    state, alarm, clock = _named_alarm(tmp_path)
+    alarm.handle_event(_event(FINISHED, seconds_left=0))
+    with patch("linux_voice_assistant.timer_alarm.threading.Timer"):
+        state.tts_player.play.call_args.kwargs["done_callback"]()  # first ring played out, pause before the next
+    clock.now += 10
+    alarm.tick()
+    assert _announced(state) == ["pasta"]
+
+
+def test_stop_word_still_cuts_the_ring_at_once(tmp_path):
+    state, alarm, _ = _named_alarm(tmp_path)
+    alarm.handle_event(_event(FINISHED, seconds_left=0))
+    alarm.stop_ringing()
+    state.tts_player.stop.assert_called_once()
+    assert _announced(state) == ["pasta"]

@@ -53,6 +53,10 @@ class TimerAlarm:
         self._round = 0
         # Names of the timers that rang in the current ringing, announced once it ends
         self._rang_names: List[str] = []
+        # Round of the ring sound that is playing now, None between two rings
+        self._sound_round: Optional[int] = None
+        # Names to announce once the ring sound of that round has played out (ring limit reached in the middle of a ring)
+        self._names_after_sound: Optional[tuple] = None
 
     @property
     def ringing(self) -> bool:
@@ -163,7 +167,7 @@ class TimerAlarm:
         if ringing and not self._ringing:
             self._start_ringing()
         elif not ringing and self._ringing:
-            self._end_ringing(report_idle=report_idle or bool(auto_stopped))
+            self._end_ringing(report_idle=report_idle or bool(auto_stopped), cut=not auto_stopped)
 
     def _report_event(self, event: TimerEvent, now: float) -> None:
         data = {"id": event.timer_id, "name": event.name, "total_seconds": event.total_seconds, "seconds_left": event.seconds_left}
@@ -193,18 +197,28 @@ class TimerAlarm:
         self._state.duck_music(owner="timer")
         self._play_sound(self._round)
 
-    def _end_ringing(self, report_idle: bool) -> None:
+    def _end_ringing(self, report_idle: bool, cut: bool = True) -> None:
+        """
+        :param cut: Stop the ring sound at once (stop word, wake word, button). False lets a ring that is playing end by itself (ring
+            limit), the names follow it.
+        """
         _LOGGER.debug("Stopping timer finished sound")
         self._ringing = False
+        playing_round = self._sound_round
         self._round += 1
         self._state.active_wake_words.discard(self._state.stop_word.id)
-        self._state.tts_player.stop()
+        if cut or playing_round is None:
+            self._state.tts_player.stop()
+            playing_round = None
         self._state.unduck_music(owner="timer")
         names, self._rang_names = self._rang_names, []
         if report_idle:
             self._emit(LVAEvent.IDLE)
             # Not when the caller goes on with an interaction of its own (wake word, button): the announcement would talk over it
-            self._announce_names(names)
+            if playing_round is None:
+                self._announce_names(names)
+            else:
+                self._names_after_sound = (playing_round, names)
 
     def _remember_name(self, timer: Timer) -> None:
         if timer.name and timer.name not in self._rang_names:
@@ -224,7 +238,21 @@ class TimerAlarm:
                 # An announcement plays during the ring: wait for it instead of cutting it off
                 self._repeat_sound(sound_round)
                 return
-            self._state.tts_player.play(self._state.timer_finished_sound, done_callback=lambda: self._repeat_sound(sound_round))
+            self._sound_round = sound_round
+            self._state.tts_player.play(self._state.timer_finished_sound, done_callback=lambda: self._sound_finished(sound_round))
+
+    def _sound_finished(self, sound_round: int) -> None:
+        with self._lock:
+            if self._sound_round == sound_round:
+                self._sound_round = None
+            pending, self._names_after_sound = self._names_after_sound, None
+            if pending is not None and pending[0] != sound_round:
+                self._names_after_sound = pending  # belongs to another ring
+                pending = None
+        if pending is not None:
+            self._announce_names(pending[1])
+            return
+        self._repeat_sound(sound_round)
 
     def _repeat_sound(self, sound_round: int) -> None:
         # Runs on a thread of the player or the caller of stop(), so the pause must not block it.

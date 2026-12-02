@@ -33,7 +33,11 @@ def process_stop_word(state: "ServerState", micro_inputs: List[np.ndarray], runn
     stop_active = state.stop_word.id in state.active_wake_words
     if stop_active and not running:
         state.stop_word.reset()
+        state.stop_word_peak = 0.0
     elif not stop_active:
+        if running and state.stop_word_peak <= state.stop_word_threshold:
+            # How close the model came while it listened (reply or ringing timer), to tune the threshold when a "stop" is missed
+            _LOGGER.info("Stop word not detected, peak probability %.3f (threshold %.3f)", state.stop_word_peak, state.stop_word_threshold)
         running = False
 
     stopped = False
@@ -42,8 +46,11 @@ def process_stop_word(state: "ServerState", micro_inputs: List[np.ndarray], runn
         state.stop_word.probability_cutoff = state.stop_word_threshold
         for micro_input in micro_inputs:
             prob = state.stop_word.process_streaming_prob(micro_input)
-            if prob is not None and prob > state.stop_word_threshold:
-                _LOGGER.debug("Stop word '%s' activated (probability %.3f exceeded threshold %.3f)", state.stop_word.wake_word, prob, state.stop_word_threshold)
+            if prob is None:
+                continue
+            if prob > state.stop_word_threshold and not stopped:
+                _LOGGER.info("Stop word detected, probability %.3f (threshold %.3f)", prob, state.stop_word_threshold)
                 stopped = True
+            state.stop_word_peak = max(state.stop_word_peak, prob)
 
     return stopped, stop_active
