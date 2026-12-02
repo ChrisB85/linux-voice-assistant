@@ -838,7 +838,8 @@ class VoiceSatelliteProtocol(APIServer):
 
         elif isinstance(msg, SubscribeHomeassistantServicesRequest):
             # Home Assistant accepts actions from now on, so the timer list it kept while LVA was away can be read
-            self._request_timer_list()
+            if self.state.timer_list_sync:
+                self._request_timer_list()
 
         elif isinstance(msg, HomeassistantActionResponse):
             timers = self.state.timer_sync.handle_response(msg.call_id, msg.success, msg.error_message, msg.response_data, self.state.timer_alarm.now())

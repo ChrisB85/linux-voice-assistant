@@ -280,6 +280,7 @@ class ServerState:
     listen_timeout: int = 0  # seconds, 0 = leave it to HA's own 15 s limit
     audio_input_channels: int = 1  # number of mic channels to capture
     timer_max_ring_seconds: float = 900.0
+    timer_list_sync: bool = True  # ask Home Assistant for its timer list (timer_list.get_timers) after every connect
     # The timer list. It outlives the connection to Home Assistant and is stored in the preferences.
     timers: TimerList = field(default_factory=TimerList)
     # Rings the timers of the list. Created with the state, see __post_init__.

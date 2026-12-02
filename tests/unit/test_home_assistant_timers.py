@@ -265,3 +265,12 @@ def test_satellite_merges_the_answer(tmp_path):
     list(sat.handle_message(HomeassistantActionResponse(call_id=call_id, success=True, response_data=_response(_item()))))
 
     assert sat.state.timers.timers["t1"].finishes_at == NOW + 60
+
+
+def test_satellite_does_not_ask_when_the_timer_list_is_off(tmp_path):
+    # Without a timer_list domain in Home Assistant the action only fails; with actions off it raises a repair issue on every connect
+    sat = make_satellite(tmp_path, state_overrides={"timer_list_sync": False})
+    sat.send_messages = MagicMock()
+    list(sat.handle_message(SubscribeHomeassistantServicesRequest()))
+
+    sat.send_messages.assert_not_called()

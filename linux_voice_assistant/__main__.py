@@ -357,6 +357,14 @@ async def main() -> None:
         help="Seconds before a ringing timer auto-stops (default: 900)",
     )
     parser.add_argument(
+        "--timer-list-sync",
+        type=int,
+        default=1,
+        choices=(0, 1),
+        help="1 asks Home Assistant for its timer list (action timer_list.get_timers) after every connect. 0 keeps only the own list and the "
+        "timer events, e.g. while Home Assistant has no timer_list or the device may not perform actions (default: %(default)s)",
+    )
+    parser.add_argument(
         "--wake-metrics-seconds",
         type=float,
         default=0.0,
@@ -700,6 +708,7 @@ async def main() -> None:
         mic_noise_suppression=preferences.mic_noise_suppression,
         audio_input_channels=args.audio_input_channels,
         timer_max_ring_seconds=args.timer_max_ring_seconds,
+        timer_list_sync=args.timer_list_sync == 1,
         listen_during_wake_sound=args.listen_during_wake_sound,
         wake_metrics_seconds=args.wake_metrics_seconds,
         wake_metrics_frame_ms=args.wake_metrics_frame_ms,
