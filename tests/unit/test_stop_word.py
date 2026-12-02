@@ -199,3 +199,29 @@ class TestStopWordPeakLog:
         with caplog.at_level("INFO", logger="linux_voice_assistant.stop_word"):
             process_stop_word(state, make_inputs(), running=running)
         assert "peak probability 0.100" in caplog.text
+
+
+class TestStopWordWhileRinging:
+    """2026-12-02 20:14: "stop" over the quieter ring peaked at 0.812 against the reply threshold 0.850 (raised against false stops in
+    the satellite's own replies); the ring alone stays near 0.02, so a ringing timer gets its own threshold."""
+
+    def _state(self, tmp_path, ringing, ring_threshold=0.6):
+        state = make_state(tmp_path)
+        state.stop_word_threshold = 0.85
+        state.timer_stop_word_threshold = ring_threshold
+        state.timer_alarm = MagicMock(ringing=ringing)
+        activate(state)
+        state.stop_word.process_streaming_prob.return_value = 0.812
+        return state
+
+    def test_ringing_uses_the_timer_threshold(self, tmp_path):
+        stopped, _ = process_stop_word(self._state(tmp_path, ringing=True), make_inputs(1), running=False)
+        assert stopped
+
+    def test_a_reply_keeps_the_stop_word_threshold(self, tmp_path):
+        stopped, _ = process_stop_word(self._state(tmp_path, ringing=False), make_inputs(1), running=False)
+        assert not stopped
+
+    def test_without_a_timer_threshold_the_stop_word_threshold_counts(self, tmp_path):
+        stopped, _ = process_stop_word(self._state(tmp_path, ringing=True, ring_threshold=None), make_inputs(1), running=False)
+        assert not stopped
