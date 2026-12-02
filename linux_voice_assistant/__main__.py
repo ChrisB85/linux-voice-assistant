@@ -357,13 +357,6 @@ async def main() -> None:
         help="Seconds before a ringing timer auto-stops (default: 900)",
     )
     parser.add_argument(
-        "--timer-stop-word-threshold",
-        type=float,
-        default=None,
-        help="Stop word probability threshold while a timer rings; the ring masks the voice, so it may need a lower one than a reply "
-        "(default: the stop word sensitivity from Home Assistant)",
-    )
-    parser.add_argument(
         "--timer-list-sync",
         type=int,
         default=1,
@@ -716,7 +709,6 @@ async def main() -> None:
         audio_input_channels=args.audio_input_channels,
         timer_max_ring_seconds=args.timer_max_ring_seconds,
         timer_list_sync=args.timer_list_sync == 1,
-        timer_stop_word_threshold=args.timer_stop_word_threshold,
         listen_during_wake_sound=args.listen_during_wake_sound,
         wake_metrics_seconds=args.wake_metrics_seconds,
         wake_metrics_frame_ms=args.wake_metrics_frame_ms,
