@@ -265,7 +265,12 @@ async def main() -> None:
         default="",
         help="sysfs name of the microphone's USB device (e.g. 1-1), reset when the microphone is stuck; needs sudo without password; empty = only report",
     )
-    parser.add_argument("--microphone-reset-attempts", type=int, default=3, help="Resets of a stuck microphone before the satellite gives up until its level moves again")
+    parser.add_argument(
+        "--microphone-flat-report-after",
+        type=int,
+        default=3,
+        help="Reset of a stuck microphone reported as a lasting failure; resets go on every window until the level moves again",
+    )
     parser.add_argument(
         "--button-double-press-sound",
         default=str(_SOUNDS_DIR / "button_double_press.flac"),
@@ -839,7 +844,7 @@ async def main() -> None:
             rate=16000,
             window_s=args.microphone_flat_window,
             min_spread_db=args.microphone_flat_spread_db,
-            max_resets=args.microphone_reset_attempts,
+            report_after=args.microphone_flat_report_after,
             reset=functools.partial(reset_usb_device, usb_device) if usb_device else None,
             notify=lambda event, spread, attempt: state.broadcast([flat_event(event, spread, attempt)]),
         )

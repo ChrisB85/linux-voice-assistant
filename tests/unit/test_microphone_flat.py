@@ -45,7 +45,7 @@ def watch(rec: Recorder, window_s: float = 1.0, spread_db: float = 6.0, attempts
         rate=RATE,
         window_s=window_s,
         min_spread_db=spread_db,
-        max_resets=attempts,
+        report_after=attempts,
         reset=rec.reset if with_reset else None,
         notify=rec.notify,
         run_in_background=lambda fn: fn(),
@@ -98,24 +98,25 @@ class TestFlatSignalWatch:
         feed_alive(w, 3)
         assert rec.events == [("reset", 1), ("recovered", 1)]
 
-    def test_gives_up_after_max_resets_and_reports_it_once(self):
+    def test_keeps_resetting_and_reports_a_lasting_failure_once(self):
         rec = Recorder()
         w = watch(rec, attempts=2)
         feed(w, dead_block, 6)
-        assert rec.resets == 2
-        assert rec.events == [("reset", 1), ("reset", 2), ("gave_up", 2)]
+        assert rec.resets == 5  # never gives up: each of the 5 flat windows resets again
+        assert rec.events == [("reset", 1), ("still_flat", 2)]
 
-    def test_recovery_after_giving_up_reports_the_resets_made(self):
+    def test_recovery_after_a_lasting_failure_reports_the_resets_made(self):
         rec = Recorder()
         w = watch(rec, attempts=2)
         feed(w, dead_block, 6)
         feed_alive(w, 2)
-        assert rec.events[-1] == ("recovered", 2)
+        assert rec.events[-1] == ("recovered", 5)
 
-    def test_failed_reset_is_reported(self):
+    def test_failed_reset_is_reported_once_per_episode(self):
         rec = Recorder(reset_ok=False)
-        w = watch(rec, attempts=1)
-        feed(w, dead_block, 1.1)
+        w = watch(rec, attempts=5)
+        feed(w, dead_block, 3)
+        assert rec.resets == 2
         assert rec.events == [("reset_failed", 1)]
 
     def test_without_reset_device_notifies_once_per_episode(self):

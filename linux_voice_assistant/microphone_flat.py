@@ -89,13 +89,15 @@ class FlatSignalWatch:
     """
     Watches the level of the recorded audio and resets the microphone when it stops moving.
 
-    Fed by the audio thread. One flat window starts an episode: each flat window resets the device, up to
-    ``max_resets`` times, then the watch gives up and reports it once. The first window that moves ends the episode.
-    Without a reset function the watch only reports the start and the end of each episode.
+    Fed by the audio thread. One flat window starts an episode, and every flat window of the episode resets the
+    device again: the watch never gives up, because a reset brought the stuck card back where nothing else would,
+    and the window length limits the resets. The first window that moves ends the episode. Without a reset function
+    the watch only reports the start and the end of each episode.
 
-    Events passed to ``notify(state, spread_db, attempt)``: ``reset`` and ``reset_failed`` (attempt 1 to max_resets),
-    ``gave_up`` (after the last attempt), ``flat`` (no reset function, attempt 0) and ``recovered`` (attempt = resets
-    made in the episode).
+    Events passed to ``notify(state, spread_db, attempt)``, at most a few per episode: ``reset`` (the first reset),
+    ``still_flat`` (the reset number ``report_after``, the earlier ones did not help), ``reset_failed`` (the first
+    reset that could not be done), ``flat`` (no reset function, attempt 0) and ``recovered`` (attempt = resets made in
+    the episode). The other resets are only logged.
     """
 
     def __init__(
@@ -103,7 +105,7 @@ class FlatSignalWatch:
         rate: int,
         window_s: float,
         min_spread_db: float,
-        max_resets: int,
+        report_after: int,
         reset: Optional[Callable[[], bool]],
         notify: Callable[[str, float, int], None],
         run_in_background: Callable[[Callable[[], None]], None] = _start_thread,
@@ -112,14 +114,14 @@ class FlatSignalWatch:
         :param rate: Sample rate of the recorded audio.
         :param window_s: Seconds of recorded audio per check; 0 turns the watch off.
         :param min_spread_db: Smallest difference between the loudest and the quietest block of a working microphone.
-        :param max_resets: Resets per episode before the watch gives up.
+        :param report_after: Reset of an episode that is reported again as a lasting failure (resets go on after it).
         :param reset: Resets the microphone and tells whether that succeeded, or None to only report.
         :param notify: Receives every event of the watch.
         :param run_in_background: Runs the reset outside the audio thread.
         """
         self._window_samples = int(window_s * rate)
         self._min_spread_db = min_spread_db
-        self._max_resets = max(0, max_resets)
+        self._report_after = max(2, report_after)
         self._reset = reset
         self._notify = notify
         self._run_in_background = run_in_background
@@ -128,7 +130,7 @@ class FlatSignalWatch:
         self._quietest = 0.0
         self._in_episode = False
         self._resets = 0
-        self._gave_up = False
+        self._failure_reported = False
 
     def add(self, samples: np.ndarray) -> None:
         """
@@ -154,7 +156,7 @@ class FlatSignalWatch:
             if self._in_episode:
                 _LOGGER.warning("Microphone level moves again (spread %.1f dB) after %d reset(s)", spread, self._resets)
                 self._notify("recovered", spread, self._resets)
-                self._in_episode, self._resets, self._gave_up = False, 0, False
+                self._in_episode, self._resets, self._failure_reported = False, 0, False
             return
 
         first = not self._in_episode
@@ -164,17 +166,19 @@ class FlatSignalWatch:
                 _LOGGER.error("Microphone stuck: level spread %.1f dB < %.1f dB, no USB device to reset", spread, self._min_spread_db)
                 self._notify("flat", spread, 0)
             return
-        if self._resets < self._max_resets:
-            self._resets += 1
-            attempt = self._resets
-            _LOGGER.error("Microphone stuck: level spread %.1f dB < %.1f dB, reset %d of %d", spread, self._min_spread_db, attempt, self._max_resets)
-            reset = self._reset
+        self._resets += 1
+        attempt = self._resets
+        _LOGGER.error("Microphone stuck: level spread %.1f dB < %.1f dB, USB reset %d", spread, self._min_spread_db, attempt)
+        reset = self._reset
 
-            def run() -> None:
-                self._notify("reset" if reset() else "reset_failed", spread, attempt)
+        def run() -> None:
+            if not reset():
+                if not self._failure_reported:
+                    self._failure_reported = True
+                    self._notify("reset_failed", spread, attempt)
+            elif attempt == 1:
+                self._notify("reset", spread, attempt)
+            elif attempt == self._report_after:
+                self._notify("still_flat", spread, attempt)
 
-            self._run_in_background(run)
-        elif not self._gave_up:
-            self._gave_up = True
-            _LOGGER.error("Microphone still stuck after %d reset(s), giving up until its level moves", self._max_resets)
-            self._notify("gave_up", spread, self._max_resets)
+        self._run_in_background(run)
