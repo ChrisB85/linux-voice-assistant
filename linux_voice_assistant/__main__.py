@@ -28,6 +28,7 @@ from .microphone import (
     split_input_devices,
     watch_microphone,
 )
+from .microphone_flat import FlatSignalWatch, flat_event, reset_usb_device
 from .migrations import migrate_preferences
 from .models import DetectionResult, Preferences, ServerState, initial_stop_word_threshold
 from .internet import InternetMonitor, parse_targets
@@ -247,6 +248,24 @@ async def main() -> None:
         default=2,
         help="Checks in a row that reach no target before the satellite counts the internet as down (one success = up)",
     )
+    parser.add_argument(
+        "--microphone-flat-window",
+        type=float,
+        default=600.0,
+        help="Seconds of recorded audio per check for a stuck microphone, whose level stops moving; 0 = off",
+    )
+    parser.add_argument(
+        "--microphone-flat-spread-db",
+        type=float,
+        default=6.0,
+        help="A window whose loudest and quietest block differ by less than this many dB counts as a stuck microphone",
+    )
+    parser.add_argument(
+        "--microphone-reset-usb-device",
+        default="",
+        help="sysfs name of the microphone's USB device (e.g. 1-1), reset when the microphone is stuck; needs sudo without password; empty = only report",
+    )
+    parser.add_argument("--microphone-reset-attempts", type=int, default=3, help="Resets of a stuck microphone before the satellite gives up until its level moves again")
     parser.add_argument(
         "--button-double-press-sound",
         default=str(_SOUNDS_DIR / "button_double_press.flac"),
@@ -815,9 +834,18 @@ async def main() -> None:
     microphone_watchdog: Optional[asyncio.Task] = None
     if mic is not None:
         microphone_activity = MicrophoneActivity()
+        usb_device = args.microphone_reset_usb_device
+        flat_watch = FlatSignalWatch(
+            rate=16000,
+            window_s=args.microphone_flat_window,
+            min_spread_db=args.microphone_flat_spread_db,
+            max_resets=args.microphone_reset_attempts,
+            reset=functools.partial(reset_usb_device, usb_device) if usb_device else None,
+            notify=lambda event, spread, attempt: state.broadcast([flat_event(event, spread, attempt)]),
+        )
         process_audio_thread = threading.Thread(
             target=process_audio,
-            args=(state, mic, args.audio_input_block_size, microphone_activity),
+            args=(state, mic, args.audio_input_block_size, microphone_activity, flat_watch),
             daemon=True,
         )
         process_audio_thread.start()
@@ -944,13 +972,14 @@ def _setup_logging(args: argparse.Namespace) -> None:
 # -----------------------------------------------------------------------------
 
 
-def process_audio(state: ServerState, mic, block_size: int, microphone_activity: MicrophoneActivity):
+def process_audio(state: ServerState, mic, block_size: int, microphone_activity: MicrophoneActivity, flat_watch: Optional[FlatSignalWatch] = None):
     """
     Process audio chunks from the microphone.
     :param state: Shared server state.
     :param mic: soundcard microphone to record from.
     :param block_size: Frames per recorded block.
     :param microphone_activity: Receives every wait for the microphone, for the microphone watchdog.
+    :param flat_watch: Receives every block of the primary channel, to find a microphone whose level stopped moving.
     """
     n_channels = state.audio_input_channels
 
@@ -987,8 +1016,11 @@ def process_audio(state: ServerState, mic, block_size: int, microphone_activity:
                     col = raw[:, ch] if n_channels > 1 else raw.reshape(-1)
                     channel_chunks.append(_float_to_pcm16(col, mic_vol_scalar))
 
+                primary = raw[:, 0] if n_channels > 1 else raw.reshape(-1)  # before mic volume, AGC and noise suppression
                 if levels is not None:
-                    levels.add(raw[:, 0] if n_channels > 1 else raw.reshape(-1))  # before mic volume, AGC and noise suppression
+                    levels.add(primary)
+                if flat_watch is not None:
+                    flat_watch.add(primary)
 
                 # Primary channel drives WebRTC and wake-word detection.
                 audio_chunk = channel_chunks[0]
