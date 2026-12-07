@@ -49,9 +49,9 @@ from .util import (
     resolve_mac_address,
     warn_about_removed_options,
 )
-from .wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
-from .wake_word_detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
-from .wake_word_names import replace_hidden_wake_words
+from .wake_word.wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
+from .wake_word.wake_word_detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
+from .wake_word.wake_word_names import replace_hidden_wake_words
 from .arbitration import Arbiter, parse_peers
 from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, LevelHistory, format_metrics, SCORES
 from .webrtc import WebRTCProcessor
@@ -117,7 +117,7 @@ async def main() -> None:
     )
     parser.add_argument(
         "--sendspin-control-dir",
-        default="/run/sendspin-cli",
+        default="/run/sendspin-cli/socket",
         help="Directory that holds control.sock, the control socket of the Sendspin player. Nothing is controlled through the socket while it does not exist " "(default: %(default)s)",
     )
     parser.add_argument(
@@ -222,10 +222,6 @@ async def main() -> None:
         help="Sound to play when unmuting the assistant",
     )
     parser.add_argument(
-        "--continue-conversation-sound",
-        help="Sound to play when the microphone re-opens for a follow-up question, if enabled from Home Assistant (default: same as --wakeup-sound)",
-    )
-    parser.add_argument(
         "--pipeline-ended-sound",
         default=str(_SOUNDS_DIR / "pipeline_ended_low.flac"),
         help="Sound to play when the voice pipeline ends without a response (e.g. no speech detected)",
@@ -270,6 +266,11 @@ async def main() -> None:
         type=int,
         default=3,
         help="Reset of a stuck microphone reported as a lasting failure; resets go on every window until the level moves again",
+    )
+    parser.add_argument(
+        "--continue-conversation-sound",
+        default=str(_SOUNDS_DIR / "wake_word_triggered.flac"),
+        help="Sound to play when the microphone re-opens for a follow-up question, if enabled with --enable-continue-conversation-sound 1",
     )
     parser.add_argument(
         "--button-double-press-sound",
@@ -325,6 +326,13 @@ async def main() -> None:
         "--enable-thinking-sound",
         action="store_true",
         help="Enable thinking sound on startup",
+    )
+    parser.add_argument(
+        "--enable-continue-conversation-sound",
+        type=int,
+        default=0,
+        choices=(0, 1),
+        help="1 plays --continue-conversation-sound when the microphone re-opens for a follow-up question, 0 does not (default: %(default)s)",
     )
     # ------------------------------------------------------------------
     # Peripheral API (LEDs, buttons, HAT boards)
@@ -699,6 +707,7 @@ async def main() -> None:
         stop_word=stop_model,
         music_player=MpvMediaPlayer(device=args.music_output_device or args.audio_output_device, name="music", duck_mode=args.mpv_player_duck_mode),
         tts_player=MpvMediaPlayer(device=args.audio_output_device, name="tts"),
+        alarm_player=MpvMediaPlayer(device=args.audio_output_device, name="alarm"),
         sendspin_player=sendspin_player,
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
@@ -712,7 +721,8 @@ async def main() -> None:
         button_double_press_sound=args.button_double_press_sound,
         button_triple_press_sound=args.button_triple_press_sound,
         button_long_press_sound=args.button_long_press_sound,
-        continue_conversation_sound=(args.wakeup_sound if args.continue_conversation_sound is None else args.continue_conversation_sound),
+        continue_conversation_sound=args.continue_conversation_sound,
+        continue_conversation_sound_enabled=args.enable_continue_conversation_sound == 1,
         preferences=preferences,
         preferences_path=preferences_path,
         timers=TimerList.from_dicts(preferences.timers),
@@ -757,6 +767,7 @@ async def main() -> None:
     initial_volume_percent = int(round(initial_volume * 100))
     state.music_player.set_volume(initial_volume_percent)
     state.tts_player.set_volume(initial_volume_percent)
+    state.alarm_player.set_volume(initial_volume_percent)
 
     # ------------------------------------------------------------------
     # Peripheral API (optional – LEDs, buttons, HAT boards)
@@ -1129,12 +1140,9 @@ def process_audio(state: ServerState, mic, block_size: int, microphone_activity:
 
                     stopped, stop_word_running = process_stop_word(state, micro_inputs, stop_word_running)
 
-                    if stopped and (state.stop_word.id in state.active_wake_words) and not state.muted:
+                    if stopped and state.stop_word_requests.active and not state.muted:
                         _LOGGER.debug("Stop word detected")
-                        if satellite is not None:
-                            satellite.stop()
-                        else:
-                            state.timer_alarm.stop_ringing()
+                        state.stop_word_requests.handle_detection()
                 except Exception:  # pylint: disable=broad-except
                     _LOGGER.exception("Unexpected error handling audio")
     except Exception:  # pylint: disable=broad-except

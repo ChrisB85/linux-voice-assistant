@@ -14,8 +14,7 @@ def _satellite() -> VoiceSatelliteProtocol:
     satellite = VoiceSatelliteProtocol.__new__(VoiceSatelliteProtocol)
     satellite.state = SimpleNamespace(  # type: ignore[assignment]
         tts_player=MagicMock(),
-        active_wake_words={"stop"},
-        stop_word=SimpleNamespace(id="stop"),
+        stop_word_requests=MagicMock(),
     )
     satellite._timer_finished = False
     return satellite
@@ -33,7 +32,7 @@ def _player() -> LibMpvPlayer:
 def test_stopping_tts_logs_at_info(caplog):
     satellite = _satellite()
     with caplog.at_level(logging.INFO):
-        satellite.stop()
+        satellite.stop_listening()
 
     assert any(r.levelno == logging.INFO and "TTS response stopped manually" in r.getMessage() for r in caplog.records)
 

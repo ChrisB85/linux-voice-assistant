@@ -164,6 +164,23 @@ class TestInit:
 
         assert sat.state.continue_conversation_sound_enabled is True
 
+    def _follow_up_sound_enabled(self, tmp_path, preference, flag):
+        state = make_state(tmp_path, continue_conversation_sound_enabled=flag)
+        state.preferences.continue_conversation_sound = preference
+        with (
+            patch("linux_voice_assistant.satellite.WakeWord1SensitivityNumberEntity", MagicMock()),
+            patch("linux_voice_assistant.satellite.WakeWord2SensitivityNumberEntity", MagicMock()),
+            patch("linux_voice_assistant.satellite.StopWordSensitivityNumberEntity", MagicMock()),
+        ):
+            from linux_voice_assistant.satellite import VoiceSatelliteProtocol
+
+            return VoiceSatelliteProtocol(state).state.continue_conversation_sound_enabled
+
+    @pytest.mark.parametrize(("preference", "flag", "expected"), [(None, True, True), (None, False, False), (0, True, False), (1, False, True)])
+    def test_follow_up_sound_switch_wins_over_the_flag_once_set(self, tmp_path, preference, flag, expected):
+        # upstream v2.1.0 (#429) turns the sound on with --enable-continue-conversation-sound; the fork's switch in HA overrides it once used
+        assert self._follow_up_sound_enabled(tmp_path, preference, flag) is expected
+
     def test_output_only_sets_limited_features(self, tmp_path):
         from aioesphomeapi.model import VoiceAssistantFeature
 
@@ -367,16 +384,16 @@ class TestPlayTts:
         sat.play_tts()
         assert sat._tts_played is True
 
-    def test_adds_stop_word_to_active_wake_words(self, tmp_path):
+    def test_requests_the_stop_word(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat._tts_url = "http://example.com/tts.mp3"
         sat._tts_played = False
         sat.play_tts()
-        assert sat.state.stop_word.id in sat.state.active_wake_words
+        assert sat.state.stop_word_requests.active
 
 
 # ---------------------------------------------------------------------------
-# stop()
+# stop_listening()
 # ---------------------------------------------------------------------------
 
 
@@ -411,8 +428,9 @@ class TestTimerEventsGoToTheTimerList:
         sat.connection_lost(None)
 
         assert sat.state.timer_alarm.ringing
-        assert sat.state.stop_word.id in sat.state.active_wake_words
-        sat.state.tts_player.stop.assert_not_called()
+        assert sat.state.stop_word_requests.active
+        sat.state.alarm_player.stop.assert_not_called()
+        sat.state.tts_player.stop.assert_called_once()
         assert call.unduck(owner="timer") not in sat.state.music_player.mock_calls
         assert call.unduck(owner="conversation") in sat.state.music_player.mock_calls
 
@@ -425,22 +443,22 @@ class TestTimerEventsGoToTheTimerList:
         assert call.unduck(owner="timer") in sat.state.music_player.mock_calls
 
 
-class TestStop:
+class TestStopListening:
     def test_stop_clears_pipeline_active(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat._pipeline_active = True
-        sat.stop()
+        sat.stop_listening()
         assert sat._pipeline_active is False
 
-    def test_stop_discards_stop_word_from_active(self, tmp_path):
+    def test_stop_releases_the_stop_word(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.state.active_wake_words.add(sat.state.stop_word.id)
-        sat.stop()
-        assert sat.state.stop_word.id not in sat.state.active_wake_words
+        sat.state.stop_word_requests.request("speech", lambda: None)
+        sat.stop_listening()
+        assert not sat.state.stop_word_requests.active
 
     def test_stop_calls_tts_player_stop(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.stop()
+        sat.stop_listening()
         sat.state.tts_player.stop.assert_called()
 
 
@@ -632,7 +650,7 @@ class TestDuckOwnersInSatellite:
     def test_stop_while_ringing_unducks_timer_only(self, tmp_path):
         sat = make_satellite(tmp_path)
         _ring(sat)
-        sat.stop()
+        sat.state.timer_alarm.stop_ringing()
         sat.state.music_player.unduck.assert_called_once_with(owner="timer")
 
     def test_wakeup_while_ringing_hands_ducking_to_conversation(self, tmp_path):
@@ -898,17 +916,16 @@ class TestAnnouncementDuringRing:
 
     def test_stop_word_stays_active_after_an_announcement_during_the_ring(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.state.timer_alarm = MagicMock(ringing=True)
-        sat.state.active_wake_words.add(sat.state.stop_word.id)
+        sat.state.stop_word_requests.request("timer", lambda: None)
+        sat.state.stop_word_requests.request("speech", sat.stop_listening)
         sat._tts_finished()
-        assert sat.state.stop_word.id in sat.state.active_wake_words
+        assert sat.state.stop_word_requests.active
 
     def test_stop_word_ends_with_the_reply_without_a_ring(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.state.timer_alarm = MagicMock(ringing=False)
-        sat.state.active_wake_words.add(sat.state.stop_word.id)
+        sat.state.stop_word_requests.request("speech", sat.stop_listening)
         sat._tts_finished()
-        assert sat.state.stop_word.id not in sat.state.active_wake_words
+        assert not sat.state.stop_word_requests.active
 
 
 class TestFollowUpWakeWord:

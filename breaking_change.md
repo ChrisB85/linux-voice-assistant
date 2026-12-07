@@ -4,6 +4,14 @@ What users have to change when updating. Entries are added automatically when a 
 
 ## Unreleased
 
+### #690 Look for the Sendspin control socket in /run/sendspin-cli/socket
+
+LVA now looks for the control socket of a Sendspin player in `/run/sendspin-cli/socket`. A player that creates its socket in `/run/sendspin-cli` is not found any more: update the player, or set `SENDSPIN_CONTROL_DIR="/run/sendspin-cli"`. If you use the Local Audio Compose project from `docs/docker/local-audio/`, start again from its new `.env.example`: `LOCAL_AUDIO_CONTROL_DIR` is now `LOCAL_AUDIO_SOCKET_DIR`, and `LOCAL_AUDIO_USER_ID`/`LOCAL_AUDIO_USER_GROUP` are now `SENDSPIN_USER_ID`/`SENDSPIN_USER_GROUP`.
+
+The same project: the data volume of the player is renamed from `data` to `local-audio-data`. The player starts with an empty volume, so it gets a new identity and shows up in Music Assistant as a new player: set up its settings and groups again. The old volume stays on the disk and is not used any more.
+
+## v2.0.0 (2026-12-01)
+
 ### #591 Wake word directory layout with internal, downloaded and custom
 
 Wake words are now read from `wakewords/internal`, `wakewords/downloaded` and `wakewords/custom`, each with a `microwakeword` and an `openwakeword` folder. `WAKE_WORD_DIR` (`--wake-word-dir`) and `DOWNLOAD_DIR` (`--download-dir`) are replaced by `WAKE_WORD_ROOT_DIR` (`--wake-word-root-dir`). `WAKE_WORD_DIR` and the command line options are ignored with a warning in the log, `DOWNLOAD_DIR` is ignored without one, and LVA starts with the bundled wake words. Move your own wake words to `custom/microwakeword` or `custom/openwakeword` (in Docker the volume `wakeword_custom`). In your own compose file, replace the volume `wakeword_data` (`/app/local`) with `wakeword_downloaded:/app/wakewords/downloaded`. Wake words that Home Assistant sent before are downloaded again. In Home Assistant the wake words have new names such as `Internal - MWW - Hey Jarvis`. Home Assistant remembers the text of its wake word selects itself, so a select may show "No wake word" or an old name although LVA has the wake word active. Choose the wake word again in each select. If a select keeps showing the old name, set it to "No wake word" once and then choose the wake word.

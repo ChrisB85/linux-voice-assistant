@@ -9,10 +9,9 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Union
 
-from .home_assistant_timers import TimerSync
-from .timer_alarm import TimerAlarm
-from .timers import TimerList
-from .wake_word_reload import WakeWordListReload, initial_step
+from .stop_word import StopWordRequests
+from .timers import TimerAlarm, TimerList, TimerSync
+from .wake_word.wake_word_reload import WakeWordListReload, initial_step
 
 if TYPE_CHECKING:
     from google.protobuf import message
@@ -120,7 +119,7 @@ class Preferences:
     active_wake_words: List[Union[WakeWordSelection, str, None]] = field(default_factory=list)  # a plain string is a value of an older version, see migrations.py
     volume: Optional[float] = None
     thinking_sound: int = 0  # 0 = disabled, 1 = enabled
-    continue_conversation_sound: int = 0  # 0 = disabled, 1 = enabled
+    continue_conversation_sound: Optional[int] = None  # 0 = disabled, 1 = enabled (switch in Home Assistant); None = --enable-continue-conversation-sound
     button_controls_locked: int = 0  # 0 = buttons enabled (default), 1 = buttons locked
     muted: int = 0  # 0 = microphone active (default), 1 = muted
     wake_word_1_sensitivity: Optional[float] = None
@@ -133,9 +132,9 @@ class Preferences:
     follow_up_timeout: int = 5  # seconds of silence before a follow-up listening is ended, 0 = leave it to HA
     listen_timeout: int = 0  # seconds of silence before a wake word / button listening is ended, 0 = leave it to HA
     applied_migrations: List[int] = field(default_factory=list)  # numbers of the one-time migrations that already ran
-    # Set when the names of the wake words in Home Assistant changed and its selection still has to be restored, see wake_word_reload.py.
+    # Set when the names of the wake words in Home Assistant changed and its selection still has to be restored, see wake_word/wake_word_reload.py.
     wake_word_names_changed: bool = False
-    # Set when LVA fell back to its default wake words and Home Assistant has not shown them in its wake word select yet, see wake_word_reload.py.
+    # Set when LVA fell back to its default wake words and Home Assistant has not shown them in its wake word select yet, see wake_word/wake_word_reload.py.
     default_wake_words_pending: bool = False
     timers: List[Dict[str, Any]] = field(default_factory=list)  # the timer list, see timers.py
     # Group volume of a Sendspin player before and after ducking (``duck`` mode). Set only while ducked, so that a restart can restore it.
@@ -189,6 +188,7 @@ class ServerState:
     stop_word: "MicroWakeWord"
     music_player: "MpvMediaPlayer"
     tts_player: "MpvMediaPlayer"
+    alarm_player: "MpvMediaPlayer"
     wakeup_sound: str
     start_listening_sound: str
     processing_sound: str
@@ -284,11 +284,14 @@ class ServerState:
     timer_list_sync: bool = True  # ask Home Assistant for its timer list (timer_list.get_timers) after every connect
     # The timer list. It outlives the connection to Home Assistant and is stored in the preferences.
     timers: TimerList = field(default_factory=TimerList)
+    # Who wants the stop word right now (reply, announcement, ringing timer)
+    stop_word_requests: StopWordRequests = field(default_factory=StopWordRequests, repr=False)
+
     # Rings the timers of the list. Created with the state, see __post_init__.
     timer_alarm: TimerAlarm = field(init=False, repr=False)
     # Seconds the clock of Home Assistant is ahead of the own clock, see home_assistant_time.py. Not stored.
     home_assistant_time_offset: float = 0.0
-    # Requests for the timer list of Home Assistant, see home_assistant_timers.py.
+    # Requests for the timer list of Home Assistant, see TimerSync in timers.py.
     timer_sync: TimerSync = field(default_factory=TimerSync)
     listen_during_wake_sound: bool = False
     wake_metrics_seconds: float = 0.0  # seconds of raw microphone levels logged with each wake word (wake_metrics); 0 = off
@@ -299,10 +302,10 @@ class ServerState:
     internet_up: Callable[[], bool] = lambda: True  # whether the internet is reachable (internet.InternetMonitor); a wake word heard without it starts nothing
     no_internet_sound: str = ""  # played instead of the wake sound when there is no network link or no internet; empty = silent
 
-    # Download of wake words chosen in Home Assistant, see wake_word_download.py. A newer selection cancels it, also from a new connection.
+    # Download of wake words chosen in Home Assistant, see wake_word/wake_word_download.py. A newer selection cancels it, also from a new connection.
     wake_word_download: "Optional[asyncio.Task]" = None
 
-    # Step of making Home Assistant read the wake word list again, see wake_word_reload.py. Not stored; starts from the preferences.
+    # Step of making Home Assistant read the wake word list again, see wake_word/wake_word_reload.py. Not stored; starts from the preferences.
     wake_word_list_reload: WakeWordListReload = WakeWordListReload.NONE
 
     def __post_init__(self) -> None:

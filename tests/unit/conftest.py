@@ -58,6 +58,7 @@ def make_state(tmp_path=None, **overrides):
         "stop_word": stop_word,
         "music_player": MagicMock(),
         "tts_player": MagicMock(is_playing=False),
+        "alarm_player": MagicMock(is_playing=False),
         "wakeup_sound": "/sounds/wake.flac",
         "start_listening_sound": "/sounds/start_listening.flac",
         "processing_sound": "/sounds/processing.wav",
