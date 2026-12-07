@@ -372,3 +372,32 @@ class TestGateWakeWords:
         assert state.refractory_seconds == 0.0
         assert len(detections) == 1
         assert last_active == 10.0
+
+
+class TestWakePeaksRecording:
+    def test_every_chunk_records_its_best_probability_even_below_the_threshold(self, tmp_path):
+        from linux_voice_assistant.wake_metrics import WakePeaks
+
+        state = make_state(tmp_path)
+        state.wake_word_1_threshold = 0.92
+        model = make_micro()
+        model.wake_word = "Alexa"
+        model.process_streaming_prob.side_effect = [0.3, 0.87, None]
+        peaks = WakePeaks(seconds=3.0)
+
+        detections, _ = process_wake_words(state, [ActiveWakeWord("a", 0, model)], make_inputs(3), [], None, now=5.0, peaks=peaks)
+
+        assert detections == []
+        assert peaks.peak("Alexa", 4.0, 6.0) == (0.87, 0.92)
+
+    def test_open_wake_word_peaks_are_recorded_too(self, tmp_path):
+        from linux_voice_assistant.wake_metrics import WakePeaks
+
+        state = make_state(tmp_path)
+        state.wake_word_1_threshold = 0.9
+        model = make_oww([0.2, 0.6])
+        peaks = WakePeaks(seconds=3.0)
+
+        process_wake_words(state, [ActiveWakeWord("a", 0, model)], make_inputs(), make_inputs(1), None, now=5.0, peaks=peaks)
+
+        assert peaks.peak("oww", 4.0, 6.0) == (0.6, 0.9)

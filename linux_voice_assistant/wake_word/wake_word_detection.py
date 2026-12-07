@@ -22,6 +22,7 @@ from .wake_word import wake_word_ids_for_selections
 
 if TYPE_CHECKING:
     from ..models import AvailableWakeWord, ServerState
+    from ..wake_metrics import WakePeaks
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -184,6 +185,7 @@ def process_wake_words(
     oww_inputs: List[np.ndarray],
     last_active: Optional[float],
     now: float,
+    peaks: Optional["WakePeaks"] = None,
 ) -> Tuple[List[Tuple[Union[MicroWakeWord, OpenWakeWord], DetectionResult]], Optional[float]]:
     """
     Score every active wake word for one audio chunk and report the detections that may start a pipeline.
@@ -194,13 +196,16 @@ def process_wake_words(
     :param oww_inputs: openWakeWord features of the chunk, for openWakeWord models.
     :param last_active: Monotonic time of the last accepted detection, or None if there was none yet.
     :param now: Current monotonic time.
+    :param peaks: Where each model's best probability of the chunk goes, below the threshold too (logged when another satellite claims the word), or None.
     :return: ``(detections, last_active)``: the accepted detections in slot order, and the new value for ``last_active``.
     """
     detections: List[Tuple[Union[MicroWakeWord, OpenWakeWord], DetectionResult]] = []
 
     for word in wake_words:
         threshold = _threshold_for_slot(state, word.slot)
-        activated = _score(word.model, threshold, micro_inputs, oww_inputs)
+        activated, best = _score(word.model, threshold, micro_inputs, oww_inputs)
+        if peaks is not None and best is not None:
+            peaks.add(word.model.wake_word, now, best, threshold)
 
         if activated is None:
             continue
@@ -239,28 +244,33 @@ def _score(
     threshold: float,
     micro_inputs: List[np.ndarray],
     oww_inputs: List[np.ndarray],
-) -> Optional[float]:
+) -> Tuple[Optional[float], Optional[float]]:
     """
-    Feed one chunk to a model and return its highest probability above the threshold.
+    Feed one chunk to a model and return ``(activated, best)``: its highest probability above the threshold (None if none was),
+    and its highest probability at all (None if the chunk gave the model no complete window).
     :param model: Wake word model to score.
     :param threshold: Probability a frame must exceed to count as a detection.
     :param micro_inputs: Micro frontend features of the chunk.
     :param oww_inputs: openWakeWord features of the chunk.
     """
     activated: Optional[float] = None
+    best: Optional[float] = None
 
     if isinstance(model, MicroWakeWord):
         model.probability_cutoff = threshold
         for micro_input in micro_inputs:
             prob = model.process_streaming_prob(micro_input)
+            if prob is not None:
+                best = prob if best is None else max(best, prob)
             if prob is not None and prob > threshold:
                 _LOGGER.debug("Wake word '%s' activated (probability %.3f exceeded threshold %.3f)", model.wake_word, prob, threshold)
                 activated = prob if activated is None else max(activated, prob)
     elif isinstance(model, OpenWakeWord):
         for oww_input in oww_inputs:
             for prob in model.process_streaming(oww_input):
+                best = prob if best is None else max(best, prob)
                 if prob > threshold:
                     _LOGGER.debug("Wake word '%s' activated (probability %.3f exceeded threshold %.3f)", model.wake_word, prob, threshold)  # type: ignore[attr-defined]
                     activated = prob if activated is None else max(activated, prob)
 
-    return activated
+    return activated, best

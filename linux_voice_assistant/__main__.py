@@ -53,7 +53,7 @@ from .wake_word.wake_word import load_available_wake_words, load_stop_model, loa
 from .wake_word.wake_word_detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
 from .wake_word.wake_word_names import replace_hidden_wake_words
 from .arbitration import Arbiter, parse_peers
-from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, LevelHistory, format_metrics, SCORES
+from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, NEAR_MISS_LOOKBACK_S, LevelHistory, WakePeaks, format_metrics, format_near_miss, SCORES
 from .webrtc import WebRTCProcessor
 from .zeroconf import start_discovery
 
@@ -1013,6 +1013,10 @@ def process_audio(state: ServerState, mic, block_size: int, microphone_activity:
     # the arbitration needs the word and the room before it (wake_snr); the log may ask for more
     history_s = max(state.wake_metrics_seconds, (DEFAULT_WORD_MS + DEFAULT_NOISE_MS) / 1000 if state.arbiter is not None else 0)
     levels = LevelHistory(state.wake_metrics_frame_ms, history_s) if history_s > 0 else None
+    # a peer's claim this satellite did not answer: log how close its own model came (only with the wake metrics log)
+    peaks = WakePeaks(history_s) if state.arbiter is not None and levels is not None and state.wake_metrics_seconds > 0 else None
+    if peaks is not None and state.arbiter is not None and levels is not None:
+        state.arbiter.on_peer_only = functools.partial(_log_near_miss, state, levels, peaks)
     stop_word_running = False
     wake_word_running = False
 
@@ -1134,7 +1138,7 @@ def process_audio(state: ServerState, mic, block_size: int, microphone_activity:
                             oww_inputs.extend(oww_features.process_streaming(audio_chunk))
 
                         now = time.monotonic()
-                        detections, last_active = process_wake_words(state, wake_words, micro_inputs, oww_inputs, last_active, now)
+                        detections, last_active = process_wake_words(state, wake_words, micro_inputs, oww_inputs, last_active, now, peaks)
                         for wake_word, detection in detections:
                             _on_wake_word(state, satellite, wake_word, detection, levels)
 
@@ -1162,6 +1166,17 @@ def _on_wake_word(state: ServerState, satellite, wake_word, detection: Detection
         state.arbiter.claim(wake_word.wake_word, score, functools.partial(_wake_if_connected, state, wake_word, detection))
     else:
         satellite.wakeup(wake_word, detection)
+
+
+def _log_near_miss(state: ServerState, levels: LevelHistory, peaks: WakePeaks, peer) -> None:
+    """A peer claimed a wake word this satellite did not detect: its own best probability around the claim and its levels up to it."""
+    now = time.monotonic()
+    best = peaks.peak(peer.word, peer.t - NEAR_MISS_LOOKBACK_S, now)
+    history = levels.levels()
+    late_frames = int((now - peer.t) * 1000 // state.wake_metrics_frame_ms)
+    history = history[: len(history) - late_frames] if 0 < late_frames < len(history) else history
+    prob, threshold = best if best is not None else (None, None)
+    _LOGGER.info(format_near_miss(peer.word, prob, threshold, peer.name, peer.score, state.wake_metrics_frame_ms, history))
 
 
 def _wake_if_connected(state: ServerState, wake_word, detection: Optional[DetectionResult] = None) -> None:

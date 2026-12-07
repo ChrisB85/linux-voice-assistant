@@ -67,3 +67,34 @@ def test_level_is_the_word_peak_whatever_the_room():
     assert SCORES["level"](quiet, 20) == SCORES["level"](loud, 20) == -32.0
     assert SCORES["snr"](loud, 20) < SCORES["snr"](quiet, 20)
     assert SCORES["level"]([-30] * 10, 20) is None
+
+
+def test_wake_peaks_give_the_highest_probability_of_a_word_in_a_time_range():
+    from linux_voice_assistant.wake_metrics import WakePeaks
+
+    p = WakePeaks(seconds=3.0)
+    p.add("Alexa", 10.0, 0.40, 0.92)
+    p.add("Alexa", 10.5, 0.88, 0.92)
+    p.add("Okay Nabu", 10.5, 0.99, 0.95)
+    p.add("Alexa", 11.0, 0.10, 0.92)
+    assert p.peak("Alexa", 10.2, 11.0) == (0.88, 0.92)
+    assert p.peak("Alexa", 10.6, 11.0) == (0.10, 0.92)
+    assert p.peak("Alexa", 12.0, 13.0) is None          # the models were not fed (a pipeline ran)
+    assert p.peak("Hey Jarvis", 0.0, 20.0) is None
+
+
+def test_wake_peaks_keep_only_the_last_seconds():
+    from linux_voice_assistant.wake_metrics import WakePeaks
+
+    p = WakePeaks(seconds=1.0)
+    p.add("Alexa", 10.0, 0.9, 0.92)
+    p.add("Alexa", 11.5, 0.2, 0.92)
+    assert p.peak("Alexa", 0.0, 20.0) == (0.2, 0.92)
+
+
+def test_near_miss_line_has_the_metrics_shape_plus_the_peer():
+    from linux_voice_assistant.wake_metrics import format_near_miss
+
+    line = format_near_miss("Alexa", 0.873, 0.92, "mirror", -44.0, 20, [-50, -33])
+    assert line == "Wake near miss: word=Alexa prob=0.873 threshold=0.920 peer=mirror peer_score=-44.0 frame_ms=20 levels=-50,-33"
+    assert format_near_miss("Alexa", None, None, "mirror", -44.0, 20, []).startswith("Wake near miss: word=Alexa prob=- threshold=- ")

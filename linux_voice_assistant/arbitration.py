@@ -7,6 +7,8 @@ Here each satellite that detects a wake word sends its score (wake_metrics.SCORE
 its own claim. A satellite with no peers, or whose peers are down, starts after the window as before.
 Only datagrams from the configured peers' addresses count. A claim goes out `repeats` times (one id, copies `repeat_interval_s` apart),
 because over Wi-Fi a single lost datagram made both satellites start (2026-11-17); the copies count once.
+A peer's claim this satellite did not answer with its own claim of the word within the window goes to `on_peer_only` after the window,
+so the satellite can log how close its own model came (a nearer satellite that missed the word cannot win the arbitration).
 """
 
 import json
@@ -77,6 +79,8 @@ class Arbiter:
         self._lock = threading.Lock()
         # Words whose window is still open: further detections of the same utterance must not claim again (v2 has no refractory by default)
         self._open: set = set()
+        self._own: Deque[Claim] = deque(maxlen=_MAX_CLAIMS)
+        self.on_peer_only: Optional[Callable[[Claim], None]] = None  # set by the caller that logs near misses
         self._sock: Optional[socket.socket] = None
 
     def start(self, port: int) -> None:
@@ -113,6 +117,15 @@ class Arbiter:
             if claim.id and any(c.id == claim.id and c.name == claim.name for c in self._claims):
                 return  # a copy of a claim already received
             self._claims.append(claim)
+        if self.on_peer_only is not None:
+            self._schedule(self.window_s, lambda: self._check_answered(claim))
+
+    def _check_answered(self, peer: Claim) -> None:
+        """After the window of a peer's claim: tell `on_peer_only` when this satellite made no claim of the same word around it."""
+        with self._lock:
+            answered = any(c.word == peer.word and abs(c.t - peer.t) <= self.window_s for c in self._own)
+        if not answered and self.on_peer_only is not None:
+            self.on_peer_only(peer)
 
     def claim(self, word: str, score: Optional[float], on_win: Callable[[], None]) -> None:
         """Tell the peers this satellite heard `word` with this score and decide after the window. No score (too little history) or no
@@ -125,6 +138,8 @@ class Arbiter:
                 return
             self._open.add(word)
         own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12])
+        with self._lock:
+            self._own.append(own)
         packet = json.dumps({"name": own.name, "word": own.word, "score": own.score, "id": own.id}).encode()
         self._send_to_peers(packet)
         for n in range(1, self.repeats):

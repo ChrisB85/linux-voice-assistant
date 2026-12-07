@@ -186,3 +186,59 @@ def test_another_word_during_the_window_is_claimed():
     r.claim(-27.0, word="Alexa")
     r.claim(-27.0, word="Okay Nabu")
     assert len(r.sent) == 2
+
+
+class PeerOnlyRig(Rig):
+    """A rig that also records the peers' claims this satellite did not answer with its own."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.unanswered = []
+        self.a.on_peer_only = self.unanswered.append
+
+
+def test_a_peer_claim_without_an_own_claim_is_reported_after_the_window():
+    # 2026-12-07 09:05:17 the hallway took "Alexa" said in the living room: the room never claimed, so nothing showed how close it was
+    r = PeerOnlyRig()
+    r.peer(-44, name="mirror")
+    assert r.unanswered == []                            # the own detection may still come within the window
+    r.end()
+    assert [(c.name, c.word, c.score) for c in r.unanswered] == [("mirror", "Alexa", -44.0)]
+
+
+def test_a_peer_claim_answered_by_an_own_claim_is_not_reported():
+    for own_first in (True, False):
+        r = PeerOnlyRig()
+        if own_first:
+            r.claim(-32)
+            r.now += 0.05
+            r.peer(-39)
+        else:
+            r.peer(-39)
+            r.now += 0.05
+            r.claim(-32)
+        r.end()
+        assert r.unanswered == []
+
+
+def test_an_own_claim_of_another_word_does_not_answer_a_peer_claim():
+    r = PeerOnlyRig()
+    r.claim(-32, word="Okay Nabu")
+    r.peer(-39, word="Alexa")
+    r.end()
+    assert [c.word for c in r.unanswered] == ["Alexa"]
+
+
+def test_copies_of_one_peer_claim_are_reported_once():
+    r = PeerOnlyRig()
+    r.peer(-44, claim_id="abc")
+    r.peer(-44, claim_id="abc")
+    r.end()
+    assert len(r.unanswered) == 1
+
+
+def test_without_a_listener_peer_claims_are_only_kept():
+    r = Rig()
+    r.peer(-44)
+    r.end()
+    assert r.won == 0
