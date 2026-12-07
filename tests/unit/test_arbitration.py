@@ -256,3 +256,15 @@ def test_one_word_claimed_by_two_peers_is_reported_once():
     r.peer(-38, name="room", address="10.0.0.3")
     r.end()
     assert len(r.unanswered) == 2                        # a later word is reported again
+
+
+def test_peer_claimed_tells_whether_a_peer_claimed_the_word_in_a_time_range():
+    # a solo near miss of a word a peer claimed is the peer near miss already logged: one line per word
+    r = Rig()
+    r.peer(-40)
+    assert r.a.peer_claimed("Alexa", 99.0, 101.0)
+    assert not r.a.peer_claimed("Alexa", 100.5, 102.0)
+    assert not r.a.peer_claimed("Okay Nabu", 99.0, 101.0)
+    r.now += 10
+    r.claim(-30)
+    assert not r.a.peer_claimed("Alexa", 109.0, 111.0)   # own claims never count

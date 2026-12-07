@@ -133,6 +133,11 @@ class Arbiter:
         if self.on_peer_only is not None:
             self.on_peer_only(peer)
 
+    def peer_claimed(self, word: str, since: float, until: float) -> bool:
+        """Whether a peer claimed `word` between the local monotonic times `since` and `until`."""
+        with self._lock:
+            return any(c.word == word and since <= c.t <= until for c in self._claims)
+
     def claim(self, word: str, score: Optional[float], on_win: Callable[[], None]) -> None:
         """Tell the peers this satellite heard `word` with this score and decide after the window. No score (too little history) or no
         peers: `on_win` at once, as without arbitration."""

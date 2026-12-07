@@ -8,7 +8,7 @@ compared offline across satellites. Off unless --wake-metrics-seconds is set.
 
 import threading
 from collections import deque
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -78,10 +78,11 @@ class WakePeaks:
     the audio thread, read by the arbitration's timer thread.
     """
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, solo: Optional["SoloMisses"] = None) -> None:
         self._seconds = seconds
         self._peaks: Dict[str, Deque[Tuple[float, float, float]]] = {}
         self._lock = threading.Lock()
+        self._solo = solo  # also gets every chunk, to report the peaks no satellite claimed
 
     def add(self, word: str, t: float, probability: float, threshold: float) -> None:
         """The best probability of `word` in the chunk scored at monotonic time `t`, with the threshold it had."""
@@ -90,6 +91,8 @@ class WakePeaks:
             peaks.append((t, probability, threshold))
             while peaks and peaks[0][0] < t - self._seconds:
                 peaks.popleft()
+        if self._solo is not None:
+            self._solo.add(word, t, probability, threshold)
 
     def peak(self, word: str, since: float, until: float) -> Optional[Tuple[float, float]]:
         """(probability, threshold) of the best chunk of `word` scored in [since, until]; None when the model was not fed then (a
@@ -103,13 +106,50 @@ NEAR_MISS_LOOKBACK_S = 1.0  # how long before a peer's claim this satellite's mo
 # word arrive up to ~250 ms apart (2026-11-11), and the probability peaks when the word ends
 
 
-def format_near_miss(word: str, probability: Optional[float], threshold: Optional[float], peer: str, peer_score: float, frame_ms: int,
-                     levels: List[int]) -> str:
-    """One log line per peer claim this satellite did not answer: its own best probability and the levels up to the peer's claim, in the
-    shape of format_metrics, so tools/wake-metrics.py reads both."""
+NEAR_MISS_GAP_S = 0.5  # how long a word's probability stays under the floor before its peak counts as over: longer than the dip between
+# the syllables, shorter than the pause before the word is said again
+
+
+class SoloMisses:
+    """Peaks of a wake word's probability over `floor` that stayed under the threshold, reported to `on_miss(word, probability,
+    threshold, t)` once the probability has stayed under the floor for NEAR_MISS_GAP_S (or the models were not fed that long).
+
+    On 2026-12-07 15:59 "Alexa" was said twice in the living room before the third one woke it; no satellite detected the first two, so
+    no peer's claim triggered the near miss line and nothing showed how close the model came. Fed by the audio thread only.
+    """
+
+    def __init__(self, floor: float, on_miss: Callable[[str, float, float, float], None]) -> None:
+        self._floor = floor
+        self._on_miss = on_miss
+        self._open: Dict[str, Tuple[float, float, float, float]] = {}  # word -> (best probability, its threshold, its time, last time over the floor)
+
+    def add(self, word: str, t: float, probability: float, threshold: float) -> None:
+        """The best probability of `word` in the chunk scored at monotonic time `t`, with the threshold it had."""
+        if self._floor <= 0:
+            return
+        episode = self._open.get(word)
+        if episode is not None and t - episode[3] > NEAR_MISS_GAP_S:
+            del self._open[word]
+            best, best_threshold, best_t, _ = episode
+            if best <= best_threshold:
+                self._on_miss(word, best, best_threshold, best_t)
+            episode = None
+        if probability < self._floor:
+            return
+        if episode is None or probability > episode[0]:
+            self._open[word] = (probability, threshold, t, t)
+        else:
+            self._open[word] = episode[:3] + (t,)
+
+
+def format_near_miss(word: str, probability: Optional[float], threshold: Optional[float], peer: Optional[str], peer_score: Optional[float],
+                     frame_ms: int, levels: List[int]) -> str:
+    """One log line per wake word this satellite did not detect: its own best probability and the levels up to the peer's claim (or up to
+    its own peak, peer "-" when no satellite claimed the word), in the shape of format_metrics, so tools/wake-metrics.py reads both."""
     prob = f"{probability:.3f}" if probability is not None else "-"
     thr = f"{threshold:.3f}" if threshold is not None else "-"
-    return (f"Wake near miss: word={word} prob={prob} threshold={thr} peer={peer} peer_score={peer_score:.1f} frame_ms={frame_ms} "
+    score = f"{peer_score:.1f}" if peer_score is not None else "-"
+    return (f"Wake near miss: word={word} prob={prob} threshold={thr} peer={peer or '-'} peer_score={score} frame_ms={frame_ms} "
             f"levels={','.join(str(v) for v in levels)}")
 
 

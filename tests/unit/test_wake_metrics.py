@@ -98,3 +98,70 @@ def test_near_miss_line_has_the_metrics_shape_plus_the_peer():
     line = format_near_miss("Alexa", 0.873, 0.92, "mirror", -44.0, 20, [-50, -33])
     assert line == "Wake near miss: word=Alexa prob=0.873 threshold=0.920 peer=mirror peer_score=-44.0 frame_ms=20 levels=-50,-33"
     assert format_near_miss("Alexa", None, None, "mirror", -44.0, 20, []).startswith("Wake near miss: word=Alexa prob=- threshold=- ")
+
+
+def _solo(floor=0.5):
+    from linux_voice_assistant.wake_metrics import SoloMisses
+
+    misses = []
+    return SoloMisses(floor, lambda word, prob, threshold, t: misses.append((word, prob, threshold, t))), misses
+
+
+def test_solo_miss_reports_a_peak_above_the_floor_that_stayed_under_the_threshold():
+    # 2026-12-07 15:59: "Alexa" twice in the living room, no satellite detected it, nothing in any journal showed how close the model came
+    s, misses = _solo()
+    s.add("Alexa", 10.00, 0.10, 0.92)
+    s.add("Alexa", 10.10, 0.60, 0.92)
+    s.add("Alexa", 10.20, 0.87, 0.92)
+    s.add("Alexa", 10.30, 0.20, 0.92)
+    assert misses == []                                 # the word may still peak: wait the gap out
+    s.add("Alexa", 11.00, 0.05, 0.92)
+    assert misses == [("Alexa", 0.87, 0.92, 10.20)]
+    s.add("Alexa", 12.00, 0.05, 0.92)
+    assert len(misses) == 1                             # once per word
+
+
+def test_solo_miss_is_silent_for_a_detection_and_for_peaks_under_the_floor():
+    s, misses = _solo()
+    s.add("Alexa", 10.0, 0.60, 0.92)
+    s.add("Alexa", 10.1, 0.95, 0.92)                    # detected
+    s.add("Alexa", 11.0, 0.05, 0.92)
+    s.add("Alexa", 12.0, 0.45, 0.92)                    # under the floor: speech, not the word
+    s.add("Alexa", 13.0, 0.05, 0.92)
+    assert misses == []
+
+
+def test_solo_miss_keeps_words_apart_and_closes_after_a_pause_in_scoring():
+    s, misses = _solo()
+    s.add("Alexa", 10.0, 0.70, 0.92)
+    s.add("Okay Nabu", 10.0, 0.90, 0.95)
+    s.add("Okay Nabu", 10.1, 0.99, 0.95)                # detected, a pipeline runs and the models are not fed
+    s.add("Alexa", 20.0, 0.80, 0.92)                    # a new utterance after the pause: the old one closes first
+    assert misses == [("Alexa", 0.70, 0.92, 10.0)]
+    s.add("Okay Nabu", 20.0, 0.01, 0.95)
+    assert len(misses) == 1
+
+
+def test_solo_miss_off_with_floor_zero():
+    s, misses = _solo(floor=0.0)
+    s.add("Alexa", 10.0, 0.80, 0.92)
+    s.add("Alexa", 11.0, 0.05, 0.92)
+    assert misses == []
+
+
+def test_wake_peaks_feed_the_solo_misses():
+    from linux_voice_assistant.wake_metrics import WakePeaks
+
+    s, misses = _solo()
+    p = WakePeaks(seconds=3.0, solo=s)
+    p.add("Alexa", 10.0, 0.80, 0.92)
+    p.add("Alexa", 11.0, 0.05, 0.92)
+    assert misses == [("Alexa", 0.80, 0.92, 10.0)]
+    assert p.peak("Alexa", 9.0, 12.0) == (0.80, 0.92)
+
+
+def test_near_miss_line_without_a_peer():
+    from linux_voice_assistant.wake_metrics import format_near_miss
+
+    line = format_near_miss("Alexa", 0.873, 0.92, None, None, 20, [-50, -33])
+    assert line == "Wake near miss: word=Alexa prob=0.873 threshold=0.920 peer=- peer_score=- frame_ms=20 levels=-50,-33"
