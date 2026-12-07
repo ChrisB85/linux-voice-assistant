@@ -19,7 +19,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Deque, List, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +80,7 @@ class Arbiter:
         # Words whose window is still open: further detections of the same utterance must not claim again (v2 has no refractory by default)
         self._open: set = set()
         self._own: Deque[Claim] = deque(maxlen=_MAX_CLAIMS)
+        self._reported: Dict[str, float] = {}  # word -> time of the last peer claim passed to on_peer_only
         self.on_peer_only: Optional[Callable[[Claim], None]] = None  # set by the caller that logs near misses
         self._sock: Optional[socket.socket] = None
 
@@ -121,10 +122,15 @@ class Arbiter:
             self._schedule(self.window_s, lambda: self._check_answered(claim))
 
     def _check_answered(self, peer: Claim) -> None:
-        """After the window of a peer's claim: tell `on_peer_only` when this satellite made no claim of the same word around it."""
+        """After the window of a peer's claim: tell `on_peer_only` when this satellite made no claim of the same word around it, once per
+        word: the claims of the other peers within the window are the same utterance."""
         with self._lock:
             answered = any(c.word == peer.word and abs(c.t - peer.t) <= self.window_s for c in self._own)
-        if not answered and self.on_peer_only is not None:
+            last = self._reported.get(peer.word)
+            if answered or (last is not None and abs(peer.t - last) <= self.window_s):
+                return
+            self._reported[peer.word] = peer.t
+        if self.on_peer_only is not None:
             self.on_peer_only(peer)
 
     def claim(self, word: str, score: Optional[float], on_win: Callable[[], None]) -> None:

@@ -242,3 +242,17 @@ def test_without_a_listener_peer_claims_are_only_kept():
     r.peer(-44)
     r.end()
     assert r.won == 0
+
+
+def test_one_word_claimed_by_two_peers_is_reported_once():
+    # 2026-12-07 09:25:39 the bedroom logged two near misses for one "Alexa": one per claim of the hallway and the living room
+    r = PeerOnlyRig(peers=(PEER, ("10.0.0.3", 6056)))
+    r.peer(-40, name="mirror")
+    r.now += 0.03
+    r.peer(-35, name="room", address="10.0.0.3")
+    r.end()
+    assert [(c.name, c.score) for c in r.unanswered] == [("mirror", -40.0)]
+    r.now += 5
+    r.peer(-38, name="room", address="10.0.0.3")
+    r.end()
+    assert len(r.unanswered) == 2                        # a later word is reported again
