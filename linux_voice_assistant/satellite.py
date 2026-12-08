@@ -1134,6 +1134,9 @@ class VoiceSatelliteProtocol(APIServer):
                 self.duck(owner="conversation")
             self.unduck(owner="announce")
 
+        if self._continue_conversation and self.state.muted:
+            _LOGGER.debug("Skipping continued conversation: muted")
+
         if self._continue_conversation and not self.state.muted:
             self._continue_conversation = False
             # Keep pipeline active during the settle delay so the mic stays closed

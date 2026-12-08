@@ -59,10 +59,14 @@ def test_no_sound_when_disabled(tmp_path, timer):
     assert satellite._is_streaming_audio
 
 
-def test_no_follow_up_when_muted_before_the_reply_ends(tmp_path, timer):
+def test_no_follow_up_when_muted_before_the_reply_ends(tmp_path, timer, caplog):
     satellite = make_satellite(tmp_path, {"continue_conversation_sound": SOUND, "muted": True})
     satellite._continue_conversation = True
-    satellite._tts_finished()
+    with caplog.at_level(logging.DEBUG):
+        satellite._tts_finished()
+
+    assert "Skipping continued conversation: muted" in caplog.text
+    satellite.state.music_player.unduck.assert_called()
 
     timer.assert_not_called()
     satellite.state.tts_player.play.assert_not_called()
