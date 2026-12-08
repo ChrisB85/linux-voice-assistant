@@ -59,11 +59,28 @@ def test_no_sound_when_disabled(tmp_path, timer):
     assert satellite._is_streaming_audio
 
 
-def test_no_sound_when_muted(tmp_path, timer):
-    satellite = _continue_conversation(tmp_path, timer, muted=True)
+def test_no_follow_up_when_muted_before_the_reply_ends(tmp_path, timer):
+    satellite = make_satellite(tmp_path, {"continue_conversation_sound": SOUND, "muted": True})
+    satellite._continue_conversation = True
+    satellite._tts_finished()
+
+    timer.assert_not_called()
+    satellite.state.tts_player.play.assert_not_called()
+    assert not satellite._is_streaming_audio
+    assert not satellite._pipeline_active
+
+
+def test_no_sound_when_muted_during_the_settle_delay(tmp_path, timer):
+    satellite = make_satellite(tmp_path, {"continue_conversation_sound": SOUND})
+    satellite.send_messages = MagicMock()
+    satellite._continue_conversation = True
+    satellite._tts_finished()
+    satellite.state.muted = True
+    timer.call_args.args[1]()
 
     satellite.state.tts_player.play.assert_not_called()
     assert not satellite._is_streaming_audio
+    assert not satellite._pipeline_active
 
 
 def test_stop_during_the_sound_ends_the_conversation(tmp_path, timer, caplog):

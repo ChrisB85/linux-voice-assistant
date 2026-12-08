@@ -251,6 +251,55 @@ class TestSetMuted:
         assert Preferences.from_dict(json.loads(sat.state.preferences_path.read_text(encoding="utf-8"))).muted == 0
 
 
+class TestMutedDuringConversation:
+    """Muting in the middle of a run ends the conversation; no reply is left waiting for a callback that unmuting would drop."""
+
+    @staticmethod
+    def _run_muted_before_reply(sat, continue_conversation="1"):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {"url": "http://example.com/tts.mp3"})
+        sat._set_muted(True)
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "co tam"})
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_END, {"continue_conversation": continue_conversation})
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END, {"url": "http://example.com/tts.mp3"})
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+
+    def test_reply_is_not_played_while_muted(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        self._run_muted_before_reply(sat)
+        played = [c.args[0] for c in sat.state.tts_player.play.call_args_list]
+        assert "http://example.com/tts.mp3" not in played
+
+    def test_run_end_while_muted_leaves_the_pipeline(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        self._run_muted_before_reply(sat)
+        assert sat._pipeline_active is False
+        assert not sat.state.stop_word_requests.active
+
+    def test_run_end_while_muted_plays_no_pipeline_ended_sound(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        self._run_muted_before_reply(sat, continue_conversation="0")
+        played = [c.args[0] for c in sat.state.tts_player.play.call_args_list]
+        assert sat.state.pipeline_ended_sound not in played
+
+    def test_no_thinking_sound_while_muted(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        sat.state.thinking_sound_enabled = True
+        self._run_muted_before_reply(sat)
+        played = [c.args[0] for c in sat.state.tts_player.play.call_args_list]
+        assert sat.state.processing_sound not in played
+
+    def test_unmuting_after_the_run_hears_the_wake_word(self, tmp_path):
+        # Production 2026-12-08: unmuting replaced the reply on the shared player and the satellite stayed busy for good
+        sat = make_satellite(tmp_path)
+        self._run_muted_before_reply(sat)
+        sat._set_muted(False)
+        assert sat._pipeline_active is False
+        sat.state.tts_player.play.assert_called_with(sat.state.unmute_sound)
+
+
 # ---------------------------------------------------------------------------
 # _set_thinking_sound_enabled()
 # ---------------------------------------------------------------------------
