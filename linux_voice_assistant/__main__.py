@@ -26,9 +26,10 @@ from .microphone import (
     input_device_lines,
     select_default_microphone,
     split_input_devices,
+    wait_for_microphone,
     watch_microphone,
 )
-from .microphone_flat import FlatSignalWatch, flat_event, reset_usb_device
+from .microphone_flat import FlatSignalWatch, flat_event, reset_and_reopen, reset_usb_device
 from .migrations import migrate_preferences
 from .models import DetectionResult, Preferences, ServerState, initial_stop_word_threshold
 from .internet import InternetMonitor, parse_targets
@@ -260,6 +261,12 @@ async def main() -> None:
         "--microphone-reset-usb-device",
         default="",
         help="sysfs name of the microphone's USB device (e.g. 1-1), reset when the microphone is stuck; needs sudo without password; empty = only report",
+    )
+    parser.add_argument(
+        "--microphone-reset-wait",
+        type=float,
+        default=10.0,
+        help="Seconds the microphone may take to come back to the audio server after a USB reset; later counts as a failed reset",
     )
     parser.add_argument(
         "--microphone-flat-report-after",
@@ -859,17 +866,28 @@ async def main() -> None:
     if mic is not None:
         microphone_activity = MicrophoneActivity()
         usb_device = args.microphone_reset_usb_device
+        reopen_microphone = threading.Event()
+        reset_microphone = (
+            functools.partial(
+                reset_and_reopen,
+                functools.partial(reset_usb_device, usb_device),
+                functools.partial(wait_for_microphone, mic.id, args.microphone_reset_wait),
+                reopen_microphone.set,
+            )
+            if usb_device
+            else None
+        )
         flat_watch = FlatSignalWatch(
             rate=16000,
             window_s=args.microphone_flat_window,
             min_spread_db=args.microphone_flat_spread_db,
             report_after=args.microphone_flat_report_after,
-            reset=functools.partial(reset_usb_device, usb_device) if usb_device else None,
+            reset=reset_microphone,
             notify=lambda event, spread, attempt: state.broadcast([flat_event(event, spread, attempt)]),
         )
         process_audio_thread = threading.Thread(
             target=process_audio,
-            args=(state, mic, args.audio_input_block_size, microphone_activity, flat_watch),
+            args=(state, mic, args.audio_input_block_size, microphone_activity, flat_watch, reopen_microphone),
             daemon=True,
         )
         process_audio_thread.start()
@@ -996,7 +1014,14 @@ def _setup_logging(args: argparse.Namespace) -> None:
 # -----------------------------------------------------------------------------
 
 
-def process_audio(state: ServerState, mic, block_size: int, microphone_activity: MicrophoneActivity, flat_watch: Optional[FlatSignalWatch] = None):
+def process_audio(
+    state: ServerState,
+    mic,
+    block_size: int,
+    microphone_activity: MicrophoneActivity,
+    flat_watch: Optional[FlatSignalWatch] = None,
+    reopen: Optional[threading.Event] = None,
+):
     """
     Process audio chunks from the microphone.
     :param state: Shared server state.
@@ -1004,6 +1029,7 @@ def process_audio(state: ServerState, mic, block_size: int, microphone_activity:
     :param block_size: Frames per recorded block.
     :param microphone_activity: Receives every wait for the microphone, for the microphone watchdog.
     :param flat_watch: Receives every block of the primary channel, to find a microphone whose level stopped moving.
+    :param reopen: Set after a reset of the microphone, to open the stream again on it.
     """
     n_channels = state.audio_input_channels
 
@@ -1033,7 +1059,7 @@ def process_audio(state: ServerState, mic, block_size: int, microphone_activity:
 
     try:
         _LOGGER.debug("Opening audio input device: %s", mic.name)
-        with ReconnectingRecorder(mic, n_channels, block_size, microphone_activity) as mic_in:
+        with ReconnectingRecorder(mic, n_channels, block_size, microphone_activity, reopen=reopen) as mic_in:
             while True:
                 # Shape: (block_size, n_channels) for stereo, (block_size, 1) for mono.
                 raw = mic_in.record(block_size)  # float32, range [-1, 1]

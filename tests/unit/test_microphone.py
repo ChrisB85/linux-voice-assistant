@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -151,6 +152,45 @@ class TestReconnectingRecorder:
                 rec.record(1024)
 
         assert activity.pending_read is None
+
+    def test_reopens_stream_on_request(self, microphone, monkeypatch):
+        """After a USB reset the audio server may have moved the stream to another source without any error (mirror 2026-12-09)."""
+        lookups = []
+        monkeypatch.setattr(microphone.sc, "get_microphone", lambda mic_id, **_kwargs: lookups.append(mic_id) or mic)
+
+        old_block, new_block = make_audio_chunk(), make_audio_chunk()
+        old = self._make_recorder(**{"record.return_value": old_block})
+        new = self._make_recorder(**{"record.return_value": new_block})
+        mic = self._make_mic(old, new)
+        reopen = threading.Event()
+
+        with microphone.ReconnectingRecorder(mic, 1, 1024, microphone.MicrophoneActivity(), reopen=reopen) as rec:
+            assert rec.record(1024) is old_block
+            reopen.set()
+            assert rec.record(1024) is new_block
+            assert rec.record(1024) is new_block
+
+        old.__exit__.assert_called_once()
+        assert lookups == ["test-mic-id"]
+        assert not reopen.is_set()
+        assert mic.recorder.call_count == 2
+
+    def test_requested_reopen_retries_like_a_failure(self, microphone, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(microphone.time, "sleep", sleeps.append)
+        monkeypatch.setattr(microphone.sc, "get_microphone", lambda mic_id, **_kwargs: mic)
+
+        block = make_audio_chunk()
+        old = self._make_recorder()
+        healthy = self._make_recorder(**{"record.return_value": block})
+        mic = self._make_mic(old, RuntimeError("source not ready"), healthy)
+        reopen = threading.Event()
+
+        with microphone.ReconnectingRecorder(mic, 1, 1024, microphone.MicrophoneActivity(), reopen=reopen) as rec:
+            reopen.set()
+            assert rec.record(1024) is block
+
+        assert sleeps == [microphone.MIC_RETRY_DELAY_SECONDS]
 
     def test_keeps_old_mic_object_without_id(self, microphone, monkeypatch):
         get_mic = MagicMock()
@@ -469,3 +509,41 @@ def test_missing_input_device_is_allowed_for_output_only(microphone, caplog):
     assert microphone.find_input_device("USB", _lookup([MIC, MONITOR]), required=False) is None
     assert "No microphone found: input device 'USB' matches neither a microphone nor a monitor source. Running without a microphone" in caplog.text
     assert caplog.records[-1].levelno == logging.WARNING
+
+
+# ---------------------------------------------------------------------------
+# wait_for_microphone
+# ---------------------------------------------------------------------------
+
+
+def _appears_after(misses: int):
+    calls = []
+
+    def lookup(mic_id, include_loopback=False):
+        calls.append((mic_id, include_loopback))
+        if len(calls) <= misses:
+            raise IndexError(mic_id)
+        return object()
+
+    return lookup, calls
+
+
+def test_wait_for_microphone_present_at_once(microphone):
+    lookup, calls = _appears_after(0)
+    sleeps = []
+    assert microphone.wait_for_microphone("cam", timeout=10, lookup=lookup, sleep=sleeps.append)
+    assert calls == [("cam", True)] and sleeps == []
+
+
+def test_wait_for_microphone_until_it_appears(microphone):
+    lookup, calls = _appears_after(3)
+    sleeps = []
+    assert microphone.wait_for_microphone("cam", timeout=10, interval=0.5, lookup=lookup, sleep=sleeps.append)
+    assert len(calls) == 4 and sleeps == [0.5, 0.5, 0.5]
+
+
+def test_wait_for_microphone_gives_up_after_timeout(microphone):
+    lookup, calls = _appears_after(1000)
+    sleeps = []
+    assert not microphone.wait_for_microphone("cam", timeout=2, interval=0.5, lookup=lookup, sleep=sleeps.append)
+    assert sum(sleeps) == 2 and len(calls) == 5

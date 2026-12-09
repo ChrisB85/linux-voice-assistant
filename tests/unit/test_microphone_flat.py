@@ -5,7 +5,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from linux_voice_assistant.microphone_flat import FLAT_EVENT, FlatSignalWatch, flat_event, reset_usb_device, usb_authorized_path
+from linux_voice_assistant.microphone_flat import FLAT_EVENT, FlatSignalWatch, flat_event, reset_and_reopen, reset_usb_device, usb_authorized_path
 
 RATE = 16000
 BLOCK = 1024
@@ -157,6 +157,34 @@ class TestResetUsbDevice:
             raise subprocess.CalledProcessError(1, "sudo")
 
         assert not reset_usb_device("1-1", write=write, sleep=lambda s: None)
+
+
+class TestResetAndReopen:
+    """Mirror 2026-12-09: after the reset a second PulseAudio took the camera, LVA recorded another source for 3 hours."""
+
+    def run(self, reset_ok: bool, back: bool):
+        calls = []
+
+        def reset() -> bool:
+            calls.append("reset")
+            return reset_ok
+
+        def device_back() -> bool:
+            calls.append("wait")
+            return back
+
+        ok = reset_and_reopen(reset, device_back, lambda: calls.append("reopen"))
+        return ok, calls
+
+    def test_reopens_when_device_is_back(self):
+        assert self.run(True, True) == (True, ["reset", "wait", "reopen"])
+
+    def test_device_not_back_is_a_failed_reset(self, caplog):
+        assert self.run(True, False) == (False, ["reset", "wait"])
+        assert "did not come back" in caplog.text
+
+    def test_failed_reset_does_not_wait(self):
+        assert self.run(False, True) == (False, ["reset"])
 
 
 class TestUsbAuthorizedPath:

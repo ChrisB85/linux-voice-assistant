@@ -15,10 +15,16 @@ plays. soundcard's ``default_microphone()`` also returns a monitor source, for e
 connected, and LVA would then listen to its own speaker (issue #671). ``select_default_microphone()`` never chooses
 a monitor as default, ``find_input_device()`` still finds one chosen by name, and ``input_device_lines()`` lists the
 two kinds separately. The caller does the lookups in the audio server and passes the devices in.
+
+A stream can also lose its device without any error: when a source disappears, PulseAudio moves the stream to another
+source (on mirror 2026-12-09 to an unused headset input after a USB reset of the camera). Whoever removes the device on
+purpose sets the ``reopen`` event of ``ReconnectingRecorder``, which then opens the stream again on the device it was
+given, after ``wait_for_microphone()`` saw it back in the audio server.
 """
 
 import asyncio
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, List, Optional, Union
@@ -162,14 +168,16 @@ class MicrophoneActivity:
 class ReconnectingRecorder:
     """Microphone recorder that reopens its stream when the audio server reports a failure."""
 
-    def __init__(self, mic, n_channels: int, block_size: int, activity: MicrophoneActivity) -> None:
+    def __init__(self, mic, n_channels: int, block_size: int, activity: MicrophoneActivity, reopen: Optional[threading.Event] = None) -> None:
         """
         :param mic: soundcard microphone to record from.
         :param n_channels: Number of channels to record.
         :param block_size: Frames per recorded block.
         :param activity: Receives every wait for the microphone (opening, reading, reconnecting).
+        :param reopen: When set (from any thread), the next read opens the stream again on the same device.
         """
         self._mic = mic
+        self._reopen = reopen
         self._n_channels = n_channels
         self._block_size = block_size
         self._activity = activity
@@ -193,6 +201,10 @@ class ReconnectingRecorder:
         """
         self._activity.start_read()
         try:
+            if self._reopen is not None and self._reopen.is_set():
+                self._reopen.clear()
+                _LOGGER.info("Reopening microphone '%s' on request", getattr(self._mic, "name", self._mic))
+                self._reconnect()
             return self._recorder.record(frames)  # type: ignore[no-any-return]
         except RuntimeError as err:
             self._recover(err)
@@ -217,13 +229,21 @@ class ReconnectingRecorder:
         Reopen the microphone stream immediately and, if that fails, once more after a short delay.
         :param err: Error that interrupted recording.
         """
-        name = getattr(self._mic, "name", self._mic)
         _LOGGER.error(
             "Recording from microphone '%s' failed: %s. The device may have been suspended, unplugged or the audio server restarted. Trying to reconnect...",
-            name,
+            getattr(self._mic, "name", self._mic),
             err,
         )
-        last_err: Exception = err
+        self._reconnect(err)
+
+    def _reconnect(self, err: Optional[Exception] = None) -> None:
+        """
+        Open the stream again on a fresh lookup of the device: at once and, if that fails, once more after a short delay.
+        :param err: Error that caused the reconnect, if any.
+        :raises RuntimeError: If both attempts fail.
+        """
+        name = getattr(self._mic, "name", self._mic)
+        last_err: Optional[Exception] = err
         for attempt in (1, 2):
             if attempt == 2:
                 time.sleep(MIC_RETRY_DELAY_SECONDS)
@@ -245,6 +265,35 @@ class ReconnectingRecorder:
         mic_id = getattr(self._mic, "id", None)
         if mic_id is not None:
             self._mic = sc.get_microphone(mic_id, include_loopback=True)
+
+
+def wait_for_microphone(
+    mic_id: str,
+    timeout: float,
+    interval: float = 0.5,
+    lookup: Optional[MicrophoneLookup] = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """
+    Wait until the audio server offers an input device again, for example after a USB reset.
+    :param mic_id: Id of the device (the audio server's source name).
+    :param timeout: Seconds to wait at most, counted in waits of ``interval``.
+    :param interval: Seconds between two lookups.
+    :param lookup: soundcard's ``get_microphone``.
+    :param sleep: Waits the given seconds.
+    :return: Whether the device was found.
+    """
+    find = lookup if lookup is not None else sc.get_microphone
+    waits = max(0, round(timeout / interval))
+    for attempt in range(waits + 1):
+        if attempt:
+            sleep(interval)
+        try:
+            find(mic_id, include_loopback=True)
+            return True
+        except IndexError:
+            pass
+    return False
 
 
 @dataclass(frozen=True)

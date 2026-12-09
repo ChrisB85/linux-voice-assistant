@@ -4,8 +4,12 @@ Detecting a microphone that delivers audio whose level does not move, and resett
 On 2026-12-06 the Sound Blaster of the satellite `room` kept delivering blocks for about 9.5 hours, but only a constant
 noise floor of -60 dBFS: the level of 0.1 s frames stayed within 1 dB, even while its own speaker played. The read
 watchdog in ``microphone.py`` saw nothing wrong, because reads finished in time, and no wake word was detected. Removing
-and re-adding the USB device (``authorized`` 0, then 1) brought the microphone back without restarting LVA; the
-``ReconnectingRecorder`` follows the new audio source by itself.
+and re-adding the USB device (``authorized`` 0, then 1) brought the microphone back without restarting LVA.
+
+The reset removes the audio source, and PulseAudio may move the stream to another source without any error. On mirror
+2026-12-09 a second PulseAudio (of the desktop session) took the camera after the reset, and LVA recorded an unused
+headset input for 3 hours. ``reset_and_reopen()`` therefore waits until the device is back in LVA's audio server and
+then has the recorder open the stream on it again; a device that does not come back counts as a failed reset.
 
 A working microphone always moves: a quiet room changed by several dB within a second (wake metrics at night), and
 the Sound Blasters drop to digital silence for 0.3 s when their own speaker starts playing. ``FlatSignalWatch`` takes
@@ -67,6 +71,23 @@ def reset_usb_device(device: str, write: Callable[[str, str], None] = _write_as_
         _LOGGER.error("Resetting USB device %s failed: %s", device, err)
         return False
     _LOGGER.warning("USB device %s reset", device)
+    return True
+
+
+def reset_and_reopen(reset: Callable[[], bool], device_back: Callable[[], bool], reopen: Callable[[], None]) -> bool:
+    """
+    Reset the microphone and record from it again.
+    :param reset: Resets the device, see :func:`reset_usb_device`.
+    :param device_back: Waits until the audio server offers the device again and tells whether it does.
+    :param reopen: Asks the recorder to open its stream on the device again.
+    :return: Whether the device was reset and is recorded from again.
+    """
+    if not reset():
+        return False
+    if not device_back():
+        _LOGGER.error("Microphone did not come back to the audio server after the USB reset")
+        return False
+    reopen()
     return True
 
 
