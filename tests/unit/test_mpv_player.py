@@ -387,6 +387,14 @@ class TestDuckOwners:
         player.unduck(owner="media_announcement")
         player._mock.unduck.assert_called_once()
 
+    def test_peer_conversation_is_a_known_owner(self):
+        from linux_voice_assistant.peer_ducking import PEER_CONVERSATION_OWNER
+
+        player = make_player()
+        player.duck(owner=PEER_CONVERSATION_OWNER)
+        player.unduck(owner=PEER_CONVERSATION_OWNER)
+        player._mock.unduck.assert_called_once()
+
     def test_unknown_owner_is_rejected(self):
         player = make_player()
         with pytest.raises(ValueError, match="Unknown duck owner 'music'"):

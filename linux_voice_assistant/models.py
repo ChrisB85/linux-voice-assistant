@@ -347,7 +347,8 @@ class ServerState:
     def duck_music(self, owner: str) -> None:
         """
         Duck the music: LVA's own music player and a Sendspin player. It stays ducked until every owner has called :meth:`unduck_music`.
-        :param owner: ``conversation``, ``timer`` (ringing) or ``announce`` (voice announcements).
+        :param owner: ``conversation``, ``timer`` (ringing), ``announce`` (voice announcements), ``media_announcement`` or
+            ``peer_conversation`` (another satellite in a turn).
         """
         self.music_player.duck(owner=owner)
         if self.sendspin_player is not None:
