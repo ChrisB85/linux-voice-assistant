@@ -141,6 +141,10 @@ if [ -n "${SENDSPIN_VOLUME_SYNC}" ]; then
   EXTRA_ARGS+=( "--sendspin-volume-sync" "$SENDSPIN_VOLUME_SYNC" )
 fi
 
+if [ -n "${SENDSPIN_DUCK_MAX_VOLUME}" ]; then
+  EXTRA_ARGS+=( "--sendspin-duck-max-volume" "$SENDSPIN_DUCK_MAX_VOLUME" )
+fi
+
 if [ -n "${DUCK_STREAM_SERVER}" ]; then
   EXTRA_ARGS+=( "--duck-stream-server" "$DUCK_STREAM_SERVER" )
 fi

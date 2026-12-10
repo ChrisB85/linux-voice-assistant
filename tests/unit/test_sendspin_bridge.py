@@ -97,3 +97,8 @@ def test_start_runs_the_server_stream_ducker_and_saves_its_ducking(tmp_path):
     assert (saved.server_stream_ducked_from, saved.server_stream_ducked_to) == (0.8, 0.4)
     save(None)
     assert state.preferences.server_stream_ducked_from is None
+
+
+def test_bridge_passes_the_duck_cap_to_the_player():
+    player, _ = create_sendspin_player(True, "/run/sendspin-cli", "pulse", Preferences(), duck_max_volume=25)
+    assert player._duck_max_volume == 25  # pylint: disable=protected-access

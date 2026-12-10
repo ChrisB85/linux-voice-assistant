@@ -315,3 +315,18 @@ def test_owned_ducker_ignores_an_owner_that_did_not_duck():
     ducker = MagicMock()
     OwnedStreamDucker(ducker).unduck(owner="announce")
     ducker.unduck.assert_not_called()
+
+
+async def test_duck_with_a_factor_lowers_the_stream_by_that_factor():
+    pulse = FakePulse([_sink_input(1, 1.0)])
+    ducker = PulseStreamDucker("sendspin-cli")
+    ducker.duck(factor=0.7)
+    await ducker._apply(pulse)  # pylint: disable=protected-access
+    assert pulse.set_volumes == [(1, 0.7)]
+
+    ducker.unduck()
+    await ducker._apply(pulse)  # pylint: disable=protected-access
+    ducker.duck()
+    pulse.sink_inputs[0].volume.value_flat = 1.0
+    await ducker._apply(pulse)  # pylint: disable=protected-access
+    assert pulse.set_volumes[-1] == (1, 0.5)

@@ -130,6 +130,13 @@ async def main() -> None:
         "output: playback control and ducking still work (default: %(default)s)",
     )
     parser.add_argument(
+        "--sendspin-duck-max-volume",
+        type=int,
+        default=None,
+        help="The most the Sendspin player sounds like while ducked, 0-100 (pulse mode: its own volume, duck mode: the group volume). "
+        "Louder music comes down to it, quieter is left alone. Unset ducks to half (default: %(default)s)",
+    )
+    parser.add_argument(
         "--duck-stream-server",
         default=None,
         help="Sound server (in the form of PULSE_SERVER, e.g. unix:/run/lva/ha-pulse.sock) that plays the stream of a music player on another "
@@ -715,7 +722,9 @@ async def main() -> None:
         preferences.stop_word_sensitivity, preferences.wake_word_1_sensitivity, preferences.wake_word_2_sensitivity = sensitivities
         preferences.save(preferences_path)
 
-    sendspin_player, sendspin_stream_ducker = create_sendspin_player(args.enable_sendspin_bridge == 1, args.sendspin_control_dir, args.sendspin_player_duck_mode, preferences)
+    sendspin_player, sendspin_stream_ducker = create_sendspin_player(
+        args.enable_sendspin_bridge == 1, args.sendspin_control_dir, args.sendspin_player_duck_mode, preferences, args.sendspin_duck_max_volume
+    )
 
     internet = InternetMonitor(
         parse_targets(args.internet_check_targets),
