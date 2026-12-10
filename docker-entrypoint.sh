@@ -137,6 +137,18 @@ if [ -n "${SENDSPIN_CONTROL_DIR}" ]; then
   EXTRA_ARGS+=( "--sendspin-control-dir" "$SENDSPIN_CONTROL_DIR" )
 fi
 
+if [ -n "${SENDSPIN_VOLUME_SYNC}" ]; then
+  EXTRA_ARGS+=( "--sendspin-volume-sync" "$SENDSPIN_VOLUME_SYNC" )
+fi
+
+if [ -n "${DUCK_STREAM_SERVER}" ]; then
+  EXTRA_ARGS+=( "--duck-stream-server" "$DUCK_STREAM_SERVER" )
+fi
+
+if [ -n "${DUCK_STREAM_APPLICATION}" ]; then
+  EXTRA_ARGS+=( "--duck-stream-application" "$DUCK_STREAM_APPLICATION" )
+fi
+
 if [ -n "${SENDSPIN_PLAYER_DUCK_MODE}" ]; then
   EXTRA_ARGS+=( "--sendspin-player-duck-mode" "$SENDSPIN_PLAYER_DUCK_MODE" )
 fi

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from linux_voice_assistant.sendspin.pulse_stream_ducker import (
+    OwnedStreamDucker,
     PulseStreamDucker,
     StreamDuck,
     StreamPlan,
@@ -256,3 +257,61 @@ async def test_apply_logs_the_remembered_ducking(caplog):
 
     assert "Remembered ducking of sendspin-cli: none -> 0.800 -> 0.400" in caplog.text
     assert "Streams of sendspin-cli: [1], remembered ducking: none, changes: 1 -> 0.400" in caplog.text
+
+
+async def test_apply_without_stream_stays_quiet_when_the_stream_is_optional(caplog):
+    pulse = FakePulse([_sink_input(2, 1.0, name="mpv")])
+    ducker = PulseStreamDucker("sendspin-cli", stream_required=False)
+    ducker.duck()
+    with caplog.at_level(logging.DEBUG, logger="linux_voice_assistant.sendspin.pulse_stream_ducker"):
+        await ducker._apply(pulse)  # pylint: disable=protected-access
+
+    assert pulse.set_volumes == []
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize("server", [None, "unix:/run/lva/ha-pulse.sock"])
+async def test_run_connects_to_the_given_sound_server(monkeypatch, server):
+    seen = []
+
+    class Recorder:
+        def __init__(self, *_args, **kwargs):
+            seen.append(kwargs.get("server"))
+
+        async def __aenter__(self):
+            raise asyncio.CancelledError
+
+        async def __aexit__(self, *_args):
+            return False
+
+    monkeypatch.setattr("linux_voice_assistant.sendspin.pulse_stream_ducker.pulsectl_asyncio.PulseAsync", Recorder)
+
+    with pytest.raises(asyncio.CancelledError):
+        await PulseStreamDucker("sendspin-cli", server=server).run()
+
+    assert seen == [server]
+
+
+# ---------------------------------------------------------------------------
+# OwnedStreamDucker
+# ---------------------------------------------------------------------------
+
+
+def test_owned_ducker_ducks_until_every_owner_is_done():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker)
+
+    owned.duck(owner="conversation")
+    owned.duck(owner="timer")
+    owned.unduck(owner="conversation")
+    ducker.unduck.assert_not_called()
+    owned.unduck(owner="timer")
+
+    assert ducker.duck.call_count == 2
+    ducker.unduck.assert_called_once_with()
+
+
+def test_owned_ducker_ignores_an_owner_that_did_not_duck():
+    ducker = MagicMock()
+    OwnedStreamDucker(ducker).unduck(owner="announce")
+    ducker.unduck.assert_not_called()

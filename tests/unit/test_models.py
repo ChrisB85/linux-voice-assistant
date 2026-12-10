@@ -416,3 +416,10 @@ class TestDuckMusic:
         state.unduck_music(owner="conversation")
         state.sendspin_player.duck.assert_called_once_with(owner="conversation")
         state.sendspin_player.unduck.assert_called_once_with(owner="conversation")
+
+    def test_ducks_the_stream_on_another_sound_server_too(self, tmp_path):
+        state = make_server_state(tmp_path, music_stream_ducker=Mock())
+        state.duck_music(owner="announce")
+        state.unduck_music(owner="announce")
+        state.music_stream_ducker.duck.assert_called_once_with(owner="announce")
+        state.music_stream_ducker.unduck.assert_called_once_with(owner="announce")

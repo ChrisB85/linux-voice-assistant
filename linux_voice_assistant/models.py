@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from .mpv_player import MpvMediaPlayer
     from .satellite import VoiceSatelliteProtocol
     from .sendspin.player import SendspinPlayer
+    from .sendspin.pulse_stream_ducker import OwnedStreamDucker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -143,6 +144,9 @@ class Preferences:
     # Volume of the Sendspin stream in the sound server before and after ducking (``pulse`` mode), 1.0 is 100 %. Set until it is restored.
     sendspin_stream_ducked_from: Optional[float] = None
     sendspin_stream_ducked_to: Optional[float] = None
+    # The same for the stream of a player in another sound server (``--duck-stream-server``).
+    server_stream_ducked_from: Optional[float] = None
+    server_stream_ducked_to: Optional[float] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Preferences":
@@ -209,6 +213,8 @@ class ServerState:
     sendspin_player: "Optional[SendspinPlayer]" = None
     # False keeps the volume and mute of LVA apart from the Sendspin player (--sendspin-volume-sync 0).
     sendspin_volume_sync: bool = True
+    # Ducks the stream of a player in another sound server (``--duck-stream-server``), None if there is none.
+    music_stream_ducker: "Optional[OwnedStreamDucker]" = None
 
     continue_conversation_sound: str = ""
     media_player_entity: "Optional[MediaPlayerEntity]" = None
@@ -341,6 +347,8 @@ class ServerState:
         self.music_player.duck(owner=owner)
         if self.sendspin_player is not None:
             self.sendspin_player.duck(owner=owner)
+        if self.music_stream_ducker is not None:
+            self.music_stream_ducker.duck(owner=owner)
 
     def unduck_music(self, owner: str) -> None:
         """
@@ -350,6 +358,8 @@ class ServerState:
         self.music_player.unduck(owner=owner)
         if self.sendspin_player is not None:
             self.sendspin_player.unduck(owner=owner)
+        if self.music_stream_ducker is not None:
+            self.music_stream_ducker.unduck(owner=owner)
 
     def persist_volume(self, volume: float) -> None:
         """Persist the normalized media volume (0.0 - 1.0)."""

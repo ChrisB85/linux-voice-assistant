@@ -5,8 +5,13 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from linux_voice_assistant.models import Preferences
-from linux_voice_assistant.sendspin.bridge import create_sendspin_player, start_sendspin_bridge
-from linux_voice_assistant.sendspin.pulse_stream_ducker import PulseStreamDucker, StreamDuck
+from linux_voice_assistant.sendspin.bridge import (
+    create_sendspin_player,
+    create_server_stream_ducker,
+    start_sendspin_bridge,
+    start_server_stream_ducker,
+)
+from linux_voice_assistant.sendspin.pulse_stream_ducker import OwnedStreamDucker, PulseStreamDucker, StreamDuck
 from tests.unit.conftest import make_state
 
 
@@ -59,3 +64,36 @@ async def test_start_runs_the_stream_ducker_and_saves_its_ducking(tmp_path):
     assert (state.preferences.sendspin_stream_ducked_from, state.preferences.sendspin_stream_ducked_to) == (0.8, 0.4)
     save(None)
     assert (state.preferences.sendspin_stream_ducked_from, state.preferences.sendspin_stream_ducked_to) == (None, None)
+
+
+def test_no_server_stream_ducker_without_a_server():
+    assert create_server_stream_ducker(None, "sendspin-cli", Preferences()) is None
+
+
+def test_server_stream_ducker_uses_the_server_and_the_saved_ducking():
+    owned = create_server_stream_ducker("unix:/run/lva/ha-pulse.sock", "sendspin-cli", Preferences(server_stream_ducked_from=0.8, server_stream_ducked_to=0.4))
+
+    assert isinstance(owned, OwnedStreamDucker)
+    ducker = owned.ducker
+    assert ducker._server == "unix:/run/lva/ha-pulse.sock"  # pylint: disable=protected-access
+    assert ducker.application_name == "sendspin-cli"
+    assert ducker._stream_required is False  # pylint: disable=protected-access
+    assert ducker._duck == StreamDuck(original=0.8, ducked=0.4)  # pylint: disable=protected-access
+
+
+def test_start_without_server_stream_ducker_does_nothing(tmp_path):
+    assert start_server_stream_ducker(make_state(tmp_path)) is None
+
+
+def test_start_runs_the_server_stream_ducker_and_saves_its_ducking(tmp_path):
+    ducker = MagicMock()
+    state = make_state(tmp_path, music_stream_ducker=OwnedStreamDucker(ducker))
+
+    assert start_server_stream_ducker(state) is ducker.start.return_value
+
+    save = ducker.start.call_args.args[0]
+    save(StreamDuck(original=0.8, ducked=0.4))
+    saved = Preferences.from_dict(json.loads(state.preferences_path.read_text()))
+    assert (saved.server_stream_ducked_from, saved.server_stream_ducked_to) == (0.8, 0.4)
+    save(None)
+    assert state.preferences.server_stream_ducked_from is None

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from .player import CONTROL_SOCKET_NAME, DUCK_MODE_PULSE, SendspinPlayer
-from .pulse_stream_ducker import SENDSPIN_APPLICATION_NAME, PulseStreamDucker, StreamDuck
+from .pulse_stream_ducker import SENDSPIN_APPLICATION_NAME, OwnedStreamDucker, PulseStreamDucker, StreamDuck
 
 if TYPE_CHECKING:
     from ..models import Preferences, ServerState
@@ -70,7 +70,45 @@ def start_sendspin_bridge(state: "ServerState", stream_ducker: Optional[PulseStr
     return stream_ducker.start(save_stream_duck)
 
 
-def _saved_stream_duck(preferences: "Preferences") -> Optional[StreamDuck]:
-    if preferences.sendspin_stream_ducked_from is None or preferences.sendspin_stream_ducked_to is None:
+def create_server_stream_ducker(server: Optional[str], application_name: str, preferences: "Preferences") -> Optional[OwnedStreamDucker]:
+    """
+    Create the ducker of a player's stream in another sound server, for a player whose control socket LVA cannot reach
+    (for example the Local Audio add-on on the Home Assistant host).
+    :param server: Address of that sound server in the form of ``PULSE_SERVER`` (``--duck-stream-server``), None turns it off.
+    :param application_name: Application name of the player's stream (``--duck-stream-application``).
+    :param preferences: The preferences, for a ducking that an earlier run did not restore.
+    :return: The ducker, None if there is no server.
+    """
+    if not server:
         return None
-    return StreamDuck(original=preferences.sendspin_stream_ducked_from, ducked=preferences.sendspin_stream_ducked_to)
+    saved = _stream_duck(preferences.server_stream_ducked_from, preferences.server_stream_ducked_to)
+    _LOGGER.debug("Ducking the stream of %s in the sound server %s", application_name, server)
+    return OwnedStreamDucker(PulseStreamDucker(application_name, saved=saved, server=server, stream_required=False))
+
+
+def start_server_stream_ducker(state: "ServerState") -> Optional["asyncio.Task[None]"]:
+    """
+    Start the ducker from :func:`create_server_stream_ducker`. Must be called on the event loop.
+    :param state: The server state, its ``music_stream_ducker`` is the ducker.
+    :return: The task of the ducker, to be cancelled on shutdown, None if there is none.
+    """
+    owned = state.music_stream_ducker
+    if owned is None:
+        return None
+
+    def save_duck(duck: Optional[StreamDuck]) -> None:
+        state.preferences.server_stream_ducked_from = duck.original if duck is not None else None
+        state.preferences.server_stream_ducked_to = duck.ducked if duck is not None else None
+        state.preferences.save(state.preferences_path)
+
+    return owned.ducker.start(save_duck)
+
+
+def _saved_stream_duck(preferences: "Preferences") -> Optional[StreamDuck]:
+    return _stream_duck(preferences.sendspin_stream_ducked_from, preferences.sendspin_stream_ducked_to)
+
+
+def _stream_duck(original: Optional[float], ducked: Optional[float]) -> Optional[StreamDuck]:
+    if original is None or ducked is None:
+        return None
+    return StreamDuck(original=original, ducked=ducked)

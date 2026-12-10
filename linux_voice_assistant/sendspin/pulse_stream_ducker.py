@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Mapping, Optional, Sequence, Set, Tuple
 
 import pulsectl_asyncio
 
@@ -109,13 +109,25 @@ class PulseStreamDucker:
     stream of the application nothing happens.
     """
 
-    def __init__(self, application_name: str, factor: float = 0.5, saved: Optional[StreamDuck] = None) -> None:
+    def __init__(
+        self,
+        application_name: str,
+        factor: float = 0.5,
+        saved: Optional[StreamDuck] = None,
+        server: Optional[str] = None,
+        stream_required: bool = True,
+    ) -> None:
         """
         :param application_name: Name of the application whose streams are ducked, see :func:`is_application_stream`.
         :param factor: Fraction of the volume while ducked, 0.0 to 1.0.
         :param saved: A ducking that an earlier run did not restore, None if there is none.
+        :param server: Address of the sound server in the form of ``PULSE_SERVER``, None for the one of LVA (``PULSE_SERVER`` or the libpulse default).
+        :param stream_required: Whether a missing stream while ducking is an error. False for a player that is often idle, whose
+            playing LVA cannot see otherwise (a player on another machine).
         """
         self._application_name = application_name
+        self._server = server
+        self._stream_required = stream_required
         self._factor = factor
         self._duck = saved
         self._on_duck_changed: Optional[Callable[[Optional[StreamDuck]], None]] = None
@@ -154,9 +166,9 @@ class PulseStreamDucker:
         reported = False
         while True:
             try:
-                async with pulsectl_asyncio.PulseAsync("linux-voice-assistant") as pulse:
+                async with pulsectl_asyncio.PulseAsync("linux-voice-assistant", server=self._server) as pulse:
                     _LOGGER.info("Connected to the sound server, ducking the stream of %s there", self._application_name)
-                    _LOGGER.debug("Sound server for %s: PULSE_SERVER=%s", self._application_name, os.environ.get("PULSE_SERVER", "(not set, the default of libpulse)"))
+                    _LOGGER.debug("Sound server for %s: PULSE_SERVER=%s", self._application_name, self._server or os.environ.get("PULSE_SERVER", "(not set, the default of libpulse)"))
                     retry = _RETRY_MIN_SECONDS
                     reported = False
                     await self._follow(pulse)
@@ -219,7 +231,9 @@ class PulseStreamDucker:
         for stream in streams:
             if stream.index not in changed:
                 _LOGGER.debug("Stream %d of %s left at %.3f: %s", stream.index, self._application_name, stream.volume, _unchanged_reason(stream.volume, plan.duck, wanted))
-        if not streams and wanted:
+        if not streams and wanted and not self._stream_required:
+            _LOGGER.debug("No stream of %s in the sound server, it does not play: nothing to duck", self._application_name)
+        elif not streams and wanted:
             _LOGGER.error("Cannot duck: no stream of %s found in the sound server. Does it play through PulseAudio/PipeWire?", self._application_name)
         elif not streams:
             _LOGGER.debug("No stream of %s in the sound server (ducking ended), nothing to change", self._application_name)
@@ -261,3 +275,43 @@ def _unchanged_reason(volume: float, duck: Optional[StreamDuck], wanted: bool) -
     if wanted:
         return "already ducked" if _same_volume(volume, duck.ducked) else f"not at the volume before ducking ({duck.original:.3f}), changed by someone else"
     return f"not at the ducked volume ({duck.ducked:.3f}), changed by someone else"
+
+
+class OwnedStreamDucker:
+    """
+    Ducks the stream of a :class:`PulseStreamDucker` while at least one owner asks for it, like the music players of LVA.
+
+    Used for a player whose stream LVA reaches only in the sound server, without its control socket (``--duck-stream-server``).
+    """
+
+    def __init__(self, ducker: PulseStreamDucker) -> None:
+        """
+        :param ducker: The ducker of the stream.
+        """
+        self.ducker = ducker
+        self._owners: Set[str] = set()
+        self._lock = threading.Lock()
+
+    def duck(self, owner: str) -> None:
+        """
+        Duck the stream until every owner has called :meth:`unduck`.
+        :param owner: Who asks, for example ``conversation``.
+        """
+        with self._lock:
+            self._owners.add(owner)
+            _LOGGER.debug("Stream of %s ducked by %s (owners: %s)", self.ducker.application_name, owner, sorted(self._owners))
+        self.ducker.duck()
+
+    def unduck(self, owner: str) -> None:
+        """
+        End the ducking of an owner. The stream gets its volume back when no owner is left.
+        :param owner: The owner that called :meth:`duck`.
+        """
+        with self._lock:
+            if owner not in self._owners:
+                return
+            self._owners.discard(owner)
+            _LOGGER.debug("Stream of %s released by %s (owners left: %s)", self.ducker.application_name, owner, sorted(self._owners))
+            if self._owners:
+                return
+        self.ducker.unduck()

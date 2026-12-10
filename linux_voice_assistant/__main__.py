@@ -37,7 +37,7 @@ from .mpv_player import MpvMediaPlayer
 from .network import EsphomeEndpoint, follow_interface_address
 from .peripheral_api import LVAEvent, PeripheralAPIServer
 from .satellite import VoiceSatelliteProtocol
-from .sendspin.bridge import create_sendspin_player, start_sendspin_bridge
+from .sendspin.bridge import create_sendspin_player, create_server_stream_ducker, start_sendspin_bridge, start_server_stream_ducker
 from .startup_paths import check_paths, log_path_errors, required_paths
 from .stop_word import process_stop_word
 from .timers import TimerList
@@ -128,6 +128,18 @@ async def main() -> None:
         choices=(0, 1),
         help="1 shares the volume and mute of LVA with the Sendspin player (its group volume). 0 keeps them apart, for a player on its own "
         "output: playback control and ducking still work (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--duck-stream-server",
+        default=None,
+        help="Sound server (in the form of PULSE_SERVER, e.g. unix:/run/lva/ha-pulse.sock) that plays the stream of a music player on another "
+        "machine whose control socket LVA cannot reach, for example the Local Audio add-on on the Home Assistant host. LVA lowers that stream "
+        "to 50 %% while the assistant talks, an announcement plays or a timer rings. Unset turns it off (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--duck-stream-application",
+        default="sendspin-cli",
+        help="Application name of the stream ducked in --duck-stream-server (default: %(default)s)",
     )
     parser.add_argument(
         "--sendspin-player-duck-mode",
@@ -732,6 +744,7 @@ async def main() -> None:
         alarm_player=MpvMediaPlayer(device=args.audio_output_device, name="alarm"),
         sendspin_player=sendspin_player,
         sendspin_volume_sync=args.sendspin_volume_sync == 1,
+        music_stream_ducker=create_server_stream_ducker(args.duck_stream_server, args.duck_stream_application, preferences),
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
         timer_finished_sound=args.timer_finished_sound,
@@ -935,6 +948,7 @@ async def main() -> None:
 
     countdown = loop.create_task(state.timer_alarm.run_countdown())
     sendspin_stream_ducking = start_sendspin_bridge(state, sendspin_stream_ducker)
+    server_stream_ducking = start_server_stream_ducker(state)
 
     endpoint = EsphomeEndpoint(
         state=state,
@@ -963,6 +977,8 @@ async def main() -> None:
         countdown.cancel()
         if sendspin_stream_ducking is not None:
             sendspin_stream_ducking.cancel()
+        if server_stream_ducking is not None:
+            server_stream_ducking.cancel()
         await endpoint.close()
         if process_audio_thread is not None:
             process_audio_thread.join()
