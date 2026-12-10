@@ -707,6 +707,37 @@ class TestMediaPlayerEntitySendspin:
         entity.on_sendspin_status(self._status("playing", volume=50))
         assert entity.volume == pytest.approx(0.8)
 
+    # Kitchen 2026-12-10: music and LVA play on different cards, and the shared volume made LVA's replies follow the music
+    # volume (46 %) instead of staying at the satellite's own level
+    def test_volume_command_stays_local_without_volume_sync(self):
+        entity = self._make()
+        entity.sendspin_volume_sync = False
+        list(entity.handle_message(MediaPlayerCommandRequest(key=1, has_volume=True, volume=0.4)))
+        entity.announce_player.set_volume.assert_called_with(40)
+        entity.sendspin_player.set_volume.assert_not_called()
+
+    def test_mute_command_stays_local_without_volume_sync(self):
+        entity = self._make()
+        entity.sendspin_volume_sync = False
+        list(entity.handle_message(MediaPlayerCommandRequest(key=1, has_command=True, command=MediaPlayerCommand.MUTE)))
+        assert entity.muted is True
+        entity.sendspin_player.set_muted.assert_not_called()
+
+    def test_volume_and_mute_are_not_taken_over_without_volume_sync(self):
+        entity = self._make(volume=1.0)
+        entity.sendspin_volume_sync = False
+        entity.on_sendspin_status(self._status("playing", volume=46, muted=True))
+        assert entity.volume == 1.0
+        assert entity.muted is False
+
+    def test_playback_still_follows_sendspin_without_volume_sync(self):
+        entity = self._make("idle")
+        entity.sendspin_volume_sync = False
+        entity.on_sendspin_status(self._status("playing", volume=46))
+        assert entity.state == MediaPlayerState.PLAYING
+        list(entity.handle_message(MediaPlayerCommandRequest(key=1, has_command=True, command=MediaPlayerCommand.PAUSE)))
+        entity.sendspin_player.pause_playback.assert_called_once()
+
     def test_sendspin_starting_stops_lva_music(self):
         entity = self._make("idle")
         entity.music_player.is_playing = True

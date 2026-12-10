@@ -122,6 +122,14 @@ async def main() -> None:
         help="Directory that holds control.sock, the control socket of the Sendspin player. Nothing is controlled through the socket while it does not exist " "(default: %(default)s)",
     )
     parser.add_argument(
+        "--sendspin-volume-sync",
+        type=int,
+        default=1,
+        choices=(0, 1),
+        help="1 shares the volume and mute of LVA with the Sendspin player (its group volume). 0 keeps them apart, for a player on its own "
+        "output: playback control and ducking still work (default: %(default)s)",
+    )
+    parser.add_argument(
         "--sendspin-player-duck-mode",
         default="pulse",
         choices=("pulse", "stop", "duck"),
@@ -723,6 +731,7 @@ async def main() -> None:
         tts_player=MpvMediaPlayer(device=args.audio_output_device, name="tts"),
         alarm_player=MpvMediaPlayer(device=args.audio_output_device, name="alarm"),
         sendspin_player=sendspin_player,
+        sendspin_volume_sync=args.sendspin_volume_sync == 1,
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
         timer_finished_sound=args.timer_finished_sound,

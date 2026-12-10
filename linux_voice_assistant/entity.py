@@ -86,6 +86,7 @@ class MediaPlayerEntity(ESPHomeEntity):
         initial_volume: float = 1.0,
         on_volume_changed: Optional[Callable[[float], None]] = None,
         sendspin_player: Optional[SendspinPlayer] = None,
+        sendspin_volume_sync: bool = True,
     ) -> None:
         ESPHomeEntity.__init__(self, server)
 
@@ -100,6 +101,8 @@ class MediaPlayerEntity(ESPHomeEntity):
         self.announce_player = announce_player
         self.alarm_player = alarm_player
         self.sendspin_player = sendspin_player
+        # False keeps the volume and mute of LVA apart from the Sendspin player; playback control and ducking stay
+        self.sendspin_volume_sync = sendspin_volume_sync
         self._sendspin_state = "idle"
         self._sendspin_volume_guard_until = 0.0
         self._sendspin_ignore_until = 0.0
@@ -196,7 +199,7 @@ class MediaPlayerEntity(ESPHomeEntity):
             self.server.state.persist_volume(self.volume)
         else:
             self._log.warning("Cannot persist volume - server.state not available")
-        if self.sendspin_player is not None:
+        if self.sendspin_player is not None and self.sendspin_volume_sync:
             self._sendspin_volume_guard_until = time.monotonic() + _SENDSPIN_GUARD_SECONDS
             self.sendspin_player.set_volume(int(round(self.volume * 100)))
 
@@ -394,7 +397,7 @@ class MediaPlayerEntity(ESPHomeEntity):
         :param muted: True to mute.
         :param forward: Also mute a Sendspin player. False when the change came from the Sendspin player.
         """
-        if forward and self.sendspin_player is not None:
+        if forward and self.sendspin_player is not None and self.sendspin_volume_sync:
             self._sendspin_volume_guard_until = time.monotonic() + _SENDSPIN_GUARD_SECONDS
             self.sendspin_player.set_muted(muted)
 
@@ -470,7 +473,7 @@ class MediaPlayerEntity(ESPHomeEntity):
         :return: True if the entity changed.
         """
         player = self.sendspin_player
-        if player is None or player.is_ducking or time.monotonic() < self._sendspin_volume_guard_until:
+        if player is None or not self.sendspin_volume_sync or player.is_ducking or time.monotonic() < self._sendspin_volume_guard_until:
             return False
 
         changed = False

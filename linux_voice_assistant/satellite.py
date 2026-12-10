@@ -135,6 +135,7 @@ class VoiceSatelliteProtocol(APIServer):
                 alarm_player=state.alarm_player,
                 initial_volume=state.volume,
                 sendspin_player=state.sendspin_player,
+                sendspin_volume_sync=state.sendspin_volume_sync,
             )
             self.state.entities.append(self.state.media_player_entity)
         elif self.state.media_player_entity not in self.state.entities:
