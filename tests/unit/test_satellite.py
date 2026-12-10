@@ -329,6 +329,29 @@ class TestSetThinkingSoundEnabled:
 
 
 # ---------------------------------------------------------------------------
+# _set_continue_conversation_sound_enabled()
+# ---------------------------------------------------------------------------
+
+
+class TestSetContinueConversationSoundEnabled:
+    # Production 2026-12-10: the Follow-up Sound switch from Home Assistant raised AttributeError
+    # (ServerState.save_preferences), which dropped the API connection and left the file unsaved
+    def test_saves_the_switch_to_the_preferences_file(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        sat._set_continue_conversation_sound_enabled(False)
+        saved = Preferences.from_dict(json.loads(sat.state.preferences_path.read_text(encoding="utf-8")))
+        assert sat.state.continue_conversation_sound_enabled is False
+        assert saved.continue_conversation_sound == 0
+
+    def test_saves_switching_it_back_on(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        sat._set_continue_conversation_sound_enabled(False)
+        sat._set_continue_conversation_sound_enabled(True)
+        saved = Preferences.from_dict(json.loads(sat.state.preferences_path.read_text(encoding="utf-8")))
+        assert saved.continue_conversation_sound == 1
+
+
+# ---------------------------------------------------------------------------
 # _set_sensitivity_1/2 and _set_stop_sensitivity
 # ---------------------------------------------------------------------------
 

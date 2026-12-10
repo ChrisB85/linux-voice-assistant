@@ -624,7 +624,7 @@ class VoiceSatelliteProtocol(APIServer):
         self.state.continue_conversation_sound_enabled = bool(new_state)
         self.state.preferences.continue_conversation_sound = 1 if new_state else 0
         _LOGGER.debug("Follow-up sound %s", "enabled" if new_state else "disabled")
-        self.state.save_preferences()
+        self.state.preferences.save(self.state.preferences_path)
 
     def _set_thinking_sound_enabled(self, new_state: bool) -> None:
         self.state.thinking_sound_enabled = bool(new_state)
