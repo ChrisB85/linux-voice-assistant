@@ -11,7 +11,7 @@ from linux_voice_assistant.sendspin.bridge import (
     start_sendspin_bridge,
     start_server_stream_ducker,
 )
-from linux_voice_assistant.sendspin.pulse_stream_ducker import OwnedStreamDucker, PulseStreamDucker, StreamDuck
+from linux_voice_assistant.sendspin.pulse_stream_ducker import LevelCap, OwnedStreamDucker, PulseStreamDucker, StreamDuck
 from tests.unit.conftest import make_state
 
 
@@ -102,3 +102,9 @@ def test_start_runs_the_server_stream_ducker_and_saves_its_ducking(tmp_path):
 def test_bridge_passes_the_duck_cap_to_the_player():
     player, _ = create_sendspin_player(True, "/run/sendspin-cli", "pulse", Preferences(), duck_max_volume=25)
     assert player._duck_max_volume == 25  # pylint: disable=protected-access
+
+
+def test_server_stream_ducker_gets_the_level_cap():
+    owned = create_server_stream_ducker("unix:/x.sock", "sendspin-cli", Preferences(), max_level=8, db_per_level=2.0)
+    assert owned._cap == LevelCap(max_level=8, db_per_level=2.0)  # pylint: disable=protected-access
+    assert create_server_stream_ducker("unix:/x.sock", "sendspin-cli", Preferences())._cap is None  # pylint: disable=protected-access

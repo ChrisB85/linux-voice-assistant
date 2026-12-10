@@ -149,6 +149,18 @@ if [ -n "${DUCK_STREAM_SERVER}" ]; then
   EXTRA_ARGS+=( "--duck-stream-server" "$DUCK_STREAM_SERVER" )
 fi
 
+if [ -n "${DUCK_STREAM_LEVEL_ENTITY}" ]; then
+  EXTRA_ARGS+=( "--duck-stream-level-entity" "$DUCK_STREAM_LEVEL_ENTITY" )
+fi
+
+if [ -n "${DUCK_STREAM_MAX_LEVEL}" ]; then
+  EXTRA_ARGS+=( "--duck-stream-max-level" "$DUCK_STREAM_MAX_LEVEL" )
+fi
+
+if [ -n "${DUCK_STREAM_DB_PER_LEVEL}" ]; then
+  EXTRA_ARGS+=( "--duck-stream-db-per-level" "$DUCK_STREAM_DB_PER_LEVEL" )
+fi
+
 if [ -n "${DUCK_STREAM_APPLICATION}" ]; then
   EXTRA_ARGS+=( "--duck-stream-application" "$DUCK_STREAM_APPLICATION" )
 fi

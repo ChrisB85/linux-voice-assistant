@@ -5,7 +5,14 @@ import logging
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from aioesphomeapi.api_pb2 import MediaPlayerCommandRequest, VoiceAssistantAnnounceRequest  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
+from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
+    HomeAssistantStateResponse,
+    MediaPlayerCommandRequest,
+    SubscribeHomeAssistantStateResponse,
+    SubscribeHomeAssistantStatesRequest,
+    VoiceAssistantAnnounceRequest,
+)
+from aioesphomeapi.api_pb2 import MediaPlayerCommandRequest as _unused  # noqa: F401  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
 
 from linux_voice_assistant.models import DetectionResult, Preferences
 from linux_voice_assistant.peripheral_api import LVAEvent
@@ -1272,3 +1279,25 @@ class TestPipelineActiveProperty:
 
         satellite._pipeline_active = True
         assert satellite.pipeline_active is True
+
+
+class TestDuckStreamLevel:
+    ENTITY = "number.pokoj_hdmi_cec_glosnosc_kina"
+
+    def test_subscribes_to_the_level_entity(self, tmp_path):
+        sat = make_satellite(tmp_path, state_overrides={"duck_stream_level_entity": self.ENTITY, "music_stream_ducker": MagicMock()})
+        replies = list(sat.handle_message(SubscribeHomeAssistantStatesRequest()))
+        subscriptions = [r for r in replies if isinstance(r, SubscribeHomeAssistantStateResponse)]
+        assert [r.entity_id for r in subscriptions] == [self.ENTITY]
+
+    def test_no_subscription_without_an_entity(self, tmp_path):
+        sat = make_satellite(tmp_path)
+        replies = list(sat.handle_message(SubscribeHomeAssistantStatesRequest()))
+        assert not [r for r in replies if isinstance(r, SubscribeHomeAssistantStateResponse)]
+
+    def test_state_of_the_level_entity_goes_to_the_ducker(self, tmp_path):
+        ducker = MagicMock()
+        sat = make_satellite(tmp_path, state_overrides={"duck_stream_level_entity": self.ENTITY, "music_stream_ducker": ducker})
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.ENTITY, state="12.0")))
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id="sensor.other", state="3")))
+        ducker.set_level.assert_called_once_with("12.0")

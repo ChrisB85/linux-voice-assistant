@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from linux_voice_assistant.sendspin.pulse_stream_ducker import (
+    LevelCap,
     OwnedStreamDucker,
     PulseStreamDucker,
     StreamDuck,
@@ -307,7 +308,7 @@ def test_owned_ducker_ducks_until_every_owner_is_done():
     ducker.unduck.assert_not_called()
     owned.unduck(owner="timer")
 
-    assert ducker.duck.call_count == 2
+    ducker.duck.assert_called_once_with()  # the first owner ducks, the next only joins
     ducker.unduck.assert_called_once_with()
 
 
@@ -330,3 +331,39 @@ async def test_duck_with_a_factor_lowers_the_stream_by_that_factor():
     pulse.sink_inputs[0].volume.value_flat = 1.0
     await ducker._apply(pulse)  # pylint: disable=protected-access
     assert pulse.set_volumes[-1] == (1, 0.5)
+
+
+def test_level_cap_factor_brings_the_level_down_to_the_cap():
+    cap = LevelCap(max_level=8, db_per_level=2.0)
+    # a PulseAudio stream volume v is 60 * log10(v) dB
+    assert cap.factor(12) == pytest.approx(10 ** (-8 / 60))
+    assert cap.factor(8) is None
+    assert cap.factor(5) is None
+    assert cap.factor(None) is None
+
+
+def test_owned_ducker_with_a_level_cap_ducks_down_to_the_cap():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker, cap=LevelCap(max_level=8, db_per_level=2.0))
+    owned.set_level("12.0")
+    owned.duck(owner="conversation")
+    ducker.duck.assert_called_once_with(factor=pytest.approx(10 ** (-8 / 60)))
+    owned.unduck(owner="conversation")
+    ducker.unduck.assert_called_once_with()
+
+
+def test_owned_ducker_with_a_level_cap_leaves_quieter_music_alone():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker, cap=LevelCap(max_level=8, db_per_level=2.0))
+    owned.set_level("6")
+    owned.duck(owner="conversation")
+    owned.unduck(owner="conversation")
+    ducker.duck.assert_not_called()
+
+
+def test_owned_ducker_with_an_unknown_level_ducks_by_default():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker, cap=LevelCap(max_level=8, db_per_level=2.0))
+    owned.set_level("unavailable")
+    owned.duck(owner="conversation")
+    ducker.duck.assert_called_once_with()

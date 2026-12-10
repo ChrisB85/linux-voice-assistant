@@ -284,20 +284,59 @@ def _unchanged_reason(volume: float, duck: Optional[StreamDuck], wanted: bool) -
     return f"not at the ducked volume ({duck.ducked:.3f}), changed by someone else"
 
 
+@dataclass(frozen=True)
+class LevelCap:
+    """
+    The most a player may sound like while ducked, on the scale of a volume level outside the stream (an amplifier's steps).
+    :param max_level: Level the music comes down to; music at or below it is left alone.
+    :param db_per_level: Loudness of one level step in dB (measured).
+    """
+
+    max_level: float
+    db_per_level: float
+
+    def factor(self, level: Optional[float]) -> Optional[float]:
+        """
+        The PulseAudio stream volume that makes music at ``level`` sound like ``max_level`` (a stream volume v is ``60 * log10(v)`` dB).
+        :param level: The current level, None if unknown.
+        :return: The stream volume, None if the level is unknown or not above the cap.
+        """
+        if level is None or level <= self.max_level:
+            return None
+        return float(10 ** (-(level - self.max_level) * self.db_per_level / 60))
+
+
 class OwnedStreamDucker:
     """
     Ducks the stream of a :class:`PulseStreamDucker` while at least one owner asks for it, like the music players of LVA.
 
     Used for a player whose stream LVA reaches only in the sound server, without its control socket (``--duck-stream-server``).
+    With a :class:`LevelCap` the stream comes down to the cap, from the level last given to :meth:`set_level` (from Home Assistant).
     """
 
-    def __init__(self, ducker: PulseStreamDucker) -> None:
+    def __init__(self, ducker: PulseStreamDucker, cap: Optional[LevelCap] = None) -> None:
         """
         :param ducker: The ducker of the stream.
+        :param cap: Duck down to this cap instead of the ducker's own fraction, None for that fraction.
         """
         self.ducker = ducker
+        self._cap = cap
+        self._level: Optional[float] = None
         self._owners: Set[str] = set()
         self._lock = threading.Lock()
+
+    def set_level(self, state: str) -> None:
+        """
+        Remember the current level of the cap's scale.
+        :param state: The state of the level entity in Home Assistant; not a number means unknown.
+        """
+        try:
+            level: Optional[float] = float(state)
+        except (TypeError, ValueError):
+            level = None
+        with self._lock:
+            self._level = level
+        _LOGGER.debug("Level for ducking the stream of %s: %s", self.ducker.application_name, level)
 
     def duck(self, owner: str) -> None:
         """
@@ -305,9 +344,21 @@ class OwnedStreamDucker:
         :param owner: Who asks, for example ``conversation``.
         """
         with self._lock:
+            first = not self._owners
             self._owners.add(owner)
+            level = self._level
             _LOGGER.debug("Stream of %s ducked by %s (owners: %s)", self.ducker.application_name, owner, sorted(self._owners))
-        self.ducker.duck()
+        if not first:
+            return
+        if self._cap is None or level is None:
+            self.ducker.duck()
+            return
+        factor = self._cap.factor(level)
+        if factor is None:
+            _LOGGER.debug("Level %s is not above the cap %s, the stream of %s is left alone", level, self._cap.max_level, self.ducker.application_name)
+            return
+        _LOGGER.debug("Level %s comes down to %s: stream of %s to %.3f", level, self._cap.max_level, self.ducker.application_name, factor)
+        self.ducker.duck(factor=factor)
 
     def unduck(self, owner: str) -> None:
         """

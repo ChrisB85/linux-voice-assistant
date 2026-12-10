@@ -215,6 +215,8 @@ class ServerState:
     sendspin_volume_sync: bool = True
     # Ducks the stream of a player in another sound server (``--duck-stream-server``), None if there is none.
     music_stream_ducker: "Optional[OwnedStreamDucker]" = None
+    # Home Assistant entity whose state is the level the music_stream_ducker caps (``--duck-stream-level-entity``), None if none.
+    duck_stream_level_entity: Optional[str] = None
 
     continue_conversation_sound: str = ""
     media_player_entity: "Optional[MediaPlayerEntity]" = None

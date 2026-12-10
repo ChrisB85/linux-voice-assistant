@@ -23,6 +23,8 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     SelectCommandRequest,
     SubscribeHomeassistantServicesRequest,
     SubscribeHomeAssistantStatesRequest,
+    SubscribeHomeAssistantStateResponse,
+    HomeAssistantStateResponse,
     SubscribeStatesRequest,
     SwitchCommandRequest,
     TextCommandRequest,
@@ -874,12 +876,19 @@ class VoiceSatelliteProtocol(APIServer):
             # initial state was previously only sent as a side effect of auth.)
             for entity in self.state.entities:
                 yield from entity.handle_message(SubscribeHomeAssistantStatesRequest())
+        elif isinstance(msg, HomeAssistantStateResponse):
+            if self.state.music_stream_ducker is not None and msg.entity_id == self.state.duck_stream_level_entity:
+                self.state.music_stream_ducker.set_level(msg.state)
         elif isinstance(
             msg,
             (ListEntitiesRequest, SubscribeHomeAssistantStatesRequest, MediaPlayerCommandRequest, SwitchCommandRequest, NumberCommandRequest, SelectCommandRequest, TextCommandRequest, LightCommandRequest),
         ):
             for entity in self.state.entities:
                 yield from entity.handle_message(msg)
+
+            # Home Assistant then sends the state of every entity asked for here as HomeAssistantStateResponse
+            if isinstance(msg, SubscribeHomeAssistantStatesRequest) and self.state.duck_stream_level_entity:
+                yield SubscribeHomeAssistantStateResponse(entity_id=self.state.duck_stream_level_entity)
 
             # Emit peripheral event when background music starts playing.
             # Announcements (TTS) are explicitly excluded — those are covered

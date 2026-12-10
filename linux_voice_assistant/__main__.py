@@ -144,6 +144,25 @@ async def main() -> None:
         "to 50 %% while the assistant talks, an announcement plays or a timer rings. Unset turns it off (default: %(default)s)",
     )
     parser.add_argument(
+        "--duck-stream-level-entity",
+        default=None,
+        help="Home Assistant entity whose state is the volume level of the player in --duck-stream-server outside its stream, for example the "
+        "volume steps of an amplifier. With --duck-stream-max-level and --duck-stream-db-per-level the stream comes down to that level instead of "
+        "half (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--duck-stream-max-level",
+        type=float,
+        default=None,
+        help="Level of --duck-stream-level-entity the music comes down to while ducked; music at or below it is left alone (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--duck-stream-db-per-level",
+        type=float,
+        default=None,
+        help="Loudness of one step of --duck-stream-level-entity in dB, measured (default: %(default)s)",
+    )
+    parser.add_argument(
         "--duck-stream-application",
         default="sendspin-cli",
         help="Application name of the stream ducked in --duck-stream-server (default: %(default)s)",
@@ -753,7 +772,10 @@ async def main() -> None:
         alarm_player=MpvMediaPlayer(device=args.audio_output_device, name="alarm"),
         sendspin_player=sendspin_player,
         sendspin_volume_sync=args.sendspin_volume_sync == 1,
-        music_stream_ducker=create_server_stream_ducker(args.duck_stream_server, args.duck_stream_application, preferences),
+        music_stream_ducker=create_server_stream_ducker(
+            args.duck_stream_server, args.duck_stream_application, preferences, args.duck_stream_max_level, args.duck_stream_db_per_level
+        ),
+        duck_stream_level_entity=args.duck_stream_level_entity,
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
         timer_finished_sound=args.timer_finished_sound,

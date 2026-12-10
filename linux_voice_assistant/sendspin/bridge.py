@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from .player import CONTROL_SOCKET_NAME, DUCK_MODE_PULSE, SendspinPlayer
-from .pulse_stream_ducker import SENDSPIN_APPLICATION_NAME, OwnedStreamDucker, PulseStreamDucker, StreamDuck
+from .pulse_stream_ducker import SENDSPIN_APPLICATION_NAME, LevelCap, OwnedStreamDucker, PulseStreamDucker, StreamDuck
 
 if TYPE_CHECKING:
     from ..models import Preferences, ServerState
@@ -73,20 +73,29 @@ def start_sendspin_bridge(state: "ServerState", stream_ducker: Optional[PulseStr
     return stream_ducker.start(save_stream_duck)
 
 
-def create_server_stream_ducker(server: Optional[str], application_name: str, preferences: "Preferences") -> Optional[OwnedStreamDucker]:
+def create_server_stream_ducker(
+    server: Optional[str],
+    application_name: str,
+    preferences: "Preferences",
+    max_level: Optional[float] = None,
+    db_per_level: Optional[float] = None,
+) -> Optional[OwnedStreamDucker]:
     """
     Create the ducker of a player's stream in another sound server, for a player whose control socket LVA cannot reach
     (for example the Local Audio add-on on the Home Assistant host).
     :param server: Address of that sound server in the form of ``PULSE_SERVER`` (``--duck-stream-server``), None turns it off.
     :param application_name: Application name of the player's stream (``--duck-stream-application``).
     :param preferences: The preferences, for a ducking that an earlier run did not restore.
+    :param max_level: Duck down to this level of ``--duck-stream-level-entity`` (``--duck-stream-max-level``), None ducks to half.
+    :param db_per_level: dB of one level step (``--duck-stream-db-per-level``), needed with ``max_level``.
     :return: The ducker, None if there is no server.
     """
     if not server:
         return None
     saved = _stream_duck(preferences.server_stream_ducked_from, preferences.server_stream_ducked_to)
     _LOGGER.debug("Ducking the stream of %s in the sound server %s", application_name, server)
-    return OwnedStreamDucker(PulseStreamDucker(application_name, saved=saved, server=server, stream_required=False))
+    cap = LevelCap(max_level=max_level, db_per_level=db_per_level) if max_level is not None and db_per_level is not None else None
+    return OwnedStreamDucker(PulseStreamDucker(application_name, saved=saved, server=server, stream_required=False), cap=cap)
 
 
 def start_server_stream_ducker(state: "ServerState") -> Optional["asyncio.Task[None]"]:
