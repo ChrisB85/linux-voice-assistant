@@ -12,6 +12,7 @@ For the list of Home Assistant entities see [configuration.md](configuration.md)
 - [Talking to the assistant](#talking-to-the-assistant)
 - [Music and media playback](#music-and-media-playback)
   - [Sendspin player](#sendspin-player)
+  - [Music on another machine and other satellites](#music-on-another-machine-and-other-satellites)
 - [Announcements](#announcements)
 - [Timers](#timers)
   - [Ducking, volume and stopping while a timer rings](#ducking-volume-and-stopping-while-a-timer-rings)
@@ -157,6 +158,21 @@ Plain text over a Unix stream socket, one request per connection:
 2. The player answers with `ok` or `error <kind>: <reason>` as the first line and closes the connection. `status-kv` continues with `key=value` lines.
 3. LVA reads `state` (`playing`, also `playing (speed …)`; anything else counts as idle), `group_volume` and `group_muted` from `status-kv`.
 4. Other requests LVA sends: `play`, `pause`, `stop`, `vol <0-100>` and `mute on|off`.
+
+### Music on another machine and other satellites
+
+**A player on another machine.** With `--duck-stream-server` LVA lowers the stream of a player (`--duck-stream-application`, default `sendspin-cli`) in another sound server, for example the Local Audio add-on on the Home Assistant host, whose control socket LVA cannot reach. It is lowered whenever LVA ducks its music (conversation, announcement, ringing timer) and restored when the last of them is over. Without a stream of that player nothing happens and nothing is logged as an error. Nothing is sent to Music Assistant or to the amplifier.
+
+**A cap instead of half.** `--sendspin-duck-max-volume` (the Sendspin player of this satellite) and `--duck-stream-max-level` with `--duck-stream-level-entity` and `--duck-stream-db-per-level` (the stream on another machine, capped at a level of an amplifier) lower the music only down to the cap: louder music comes down to it, quieter music is left alone.
+
+**Conversations of other satellites.** With `--duck-for-satellite` (one or more `assist_satellite` entities of other satellites in Home Assistant) LVA also ducks its music while one of those satellites listens, processes or responds. Home Assistant sends their states only if the device may perform Home Assistant actions (the option of the ESPHome device). This ducking has caps of its own, so music near another satellite can stay louder than during a conversation with this one:
+
+| Option | Music | Cap while another satellite talks |
+|--------|-------|-----------------------------------|
+| `--duck-stream-peer-max-level` | Stream on another machine | Level of `--duck-stream-level-entity` (unset: `--duck-stream-max-level`) |
+| `--sendspin-duck-peer-max-volume` | Sendspin player | Player or group volume (unset: `--sendspin-duck-max-volume`) |
+
+LVA's own music player is ducked to 50 % as for any other reason. When this satellite and another one talk at the same time, the lower cap applies, and when one of them is over the music moves to the cap of the other. The music comes back `--duck-for-release-delay` seconds (default 2) after the last other satellite left its turn, so it is not raised between a reply and a follow-up question. When the connection to Home Assistant is lost, this ducking ends at once.
 
 ---
 

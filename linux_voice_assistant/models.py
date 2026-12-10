@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from .arbitration import Arbiter
     from .mpv_player import MpvMediaPlayer
     from .satellite import VoiceSatelliteProtocol
+    from .peer_ducking import PeerConversationDucking
     from .sendspin.player import SendspinPlayer
     from .sendspin.pulse_stream_ducker import OwnedStreamDucker
 
@@ -217,6 +218,8 @@ class ServerState:
     music_stream_ducker: "Optional[OwnedStreamDucker]" = None
     # Home Assistant entity whose state is the level the music_stream_ducker caps (``--duck-stream-level-entity``), None if none.
     duck_stream_level_entity: Optional[str] = None
+    # Ducks the music while another satellite is in a conversation (``--duck-for-satellite``), None if no satellite is given.
+    peer_ducking: "Optional[PeerConversationDucking]" = None
 
     continue_conversation_sound: str = ""
     media_player_entity: "Optional[MediaPlayerEntity]" = None

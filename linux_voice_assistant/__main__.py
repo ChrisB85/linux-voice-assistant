@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import List, NoReturn, Optional
+from typing import Dict, List, NoReturn, Optional, TypeVar
 
 import numpy as np
 import soundcard as sc
@@ -35,6 +35,7 @@ from .models import DetectionResult, Preferences, ServerState, initial_stop_word
 from .internet import InternetMonitor, parse_targets
 from .mpv_player import MpvMediaPlayer
 from .network import EsphomeEndpoint, follow_interface_address
+from .peer_ducking import PEER_CONVERSATION_OWNER, PeerConversationDucking
 from .peripheral_api import LVAEvent, PeripheralAPIServer
 from .satellite import VoiceSatelliteProtocol
 from .sendspin.bridge import create_sendspin_player, create_server_stream_ducker, start_sendspin_bridge, start_server_stream_ducker
@@ -59,6 +60,7 @@ from .webrtc import WebRTCProcessor
 from .zeroconf import start_discovery
 
 _LOGGER = logging.getLogger(__name__)
+_Cap = TypeVar("_Cap")
 
 _LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s:%(name)s:%(message)s"
 _LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -137,6 +139,27 @@ async def main() -> None:
         "Louder music comes down to it, quieter is left alone. Unset ducks to half (default: %(default)s)",
     )
     parser.add_argument(
+        "--sendspin-duck-peer-max-volume",
+        type=int,
+        default=None,
+        help="Like --sendspin-duck-max-volume, while another satellite of --duck-for-satellite is in a conversation. Unset uses --sendspin-duck-max-volume (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--duck-for-satellite",
+        action="append",
+        default=[],
+        metavar="ENTITY_ID",
+        help="assist_satellite entity of another satellite in Home Assistant. While it listens, processes or responds, LVA ducks its "
+        "music too, with the caps of --duck-stream-peer-max-level and --sendspin-duck-peer-max-volume. Repeat for more satellites. "
+        "Home Assistant must allow the device to perform actions, so it sends their states",
+    )
+    parser.add_argument(
+        "--duck-for-release-delay",
+        type=float,
+        default=2.0,
+        help="Seconds the music stays ducked after the last satellite of --duck-for-satellite left its turn, so a follow-up question does not raise it in between (default: %(default)s)",
+    )
+    parser.add_argument(
         "--duck-stream-server",
         default=None,
         help="Sound server (in the form of PULSE_SERVER, e.g. unix:/run/lva/ha-pulse.sock) that plays the stream of a music player on another "
@@ -161,6 +184,12 @@ async def main() -> None:
         type=float,
         default=None,
         help="Loudness of one step of --duck-stream-level-entity in dB, measured (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--duck-stream-peer-max-level",
+        type=float,
+        default=None,
+        help="Like --duck-stream-max-level, while another satellite of --duck-for-satellite is in a conversation. Unset uses --duck-stream-max-level (default: %(default)s)",
     )
     parser.add_argument(
         "--duck-stream-application",
@@ -742,7 +771,12 @@ async def main() -> None:
         preferences.save(preferences_path)
 
     sendspin_player, sendspin_stream_ducker = create_sendspin_player(
-        args.enable_sendspin_bridge == 1, args.sendspin_control_dir, args.sendspin_player_duck_mode, preferences, args.sendspin_duck_max_volume
+        args.enable_sendspin_bridge == 1,
+        args.sendspin_control_dir,
+        args.sendspin_player_duck_mode,
+        preferences,
+        args.sendspin_duck_max_volume,
+        owner_caps=_peer_caps(args.sendspin_duck_peer_max_volume),
     )
 
     internet = InternetMonitor(
@@ -773,7 +807,12 @@ async def main() -> None:
         sendspin_player=sendspin_player,
         sendspin_volume_sync=args.sendspin_volume_sync == 1,
         music_stream_ducker=create_server_stream_ducker(
-            args.duck_stream_server, args.duck_stream_application, preferences, args.duck_stream_max_level, args.duck_stream_db_per_level
+            args.duck_stream_server,
+            args.duck_stream_application,
+            preferences,
+            args.duck_stream_max_level,
+            args.duck_stream_db_per_level,
+            owner_max_levels=_peer_caps(args.duck_stream_peer_max_level),
         ),
         duck_stream_level_entity=args.duck_stream_level_entity,
         wakeup_sound=args.wakeup_sound,
@@ -819,6 +858,9 @@ async def main() -> None:
                          repeats=args.arbitration_repeats, repeat_interval_s=args.arbitration_repeat_ms / 1000)
                  if args.arbitration_peers else None),
     )
+
+    if args.duck_for_satellite:
+        state.peer_ducking = PeerConversationDucking(args.duck_for_satellite, state.duck_music, state.unduck_music, args.duck_for_release_delay)
 
     if default_wake_words_loaded:
         # Fallback to the default model was used, save as active wake words
@@ -1020,6 +1062,14 @@ async def main() -> None:
 
 
 # -----------------------------------------------------------------------------
+def _peer_caps(cap: Optional[_Cap]) -> Dict[str, _Cap]:
+    """
+    The ducking cap of the owner that ducks for another satellite's conversation (``--duck-for-satellite``).
+    :param cap: The cap of its flag, None for the cap of the satellite's own conversation.
+    """
+    return {} if cap is None else {PEER_CONVERSATION_OWNER: cap}
+
+
 def _list_output_devices() -> list:
     """Return the audio output devices reported by mpv."""
     from mpv import MPV

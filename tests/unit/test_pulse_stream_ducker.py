@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -367,3 +367,67 @@ def test_owned_ducker_with_an_unknown_level_ducks_by_default():
     owned.set_level("unavailable")
     owned.duck(owner="conversation")
     ducker.duck.assert_called_once_with()
+
+
+# ---------------------------------------------------------------------------
+# Ducking caps per owner (--duck-for-satellite)
+# ---------------------------------------------------------------------------
+
+
+def test_a_new_factor_moves_a_ducked_stream_to_the_new_volume():
+    duck = StreamDuck(original=1.0, ducked=0.5)
+    plan = plan_stream_volumes([StreamVolume(1, 0.5), StreamVolume(2, 1.0), StreamVolume(3, 0.8)], duck, True, 0.3)
+    assert plan == StreamPlan(changes=((1, 0.3), (2, 0.3)), duck=StreamDuck(original=1.0, ducked=0.3))
+
+
+def test_the_same_factor_leaves_a_ducked_stream_alone():
+    duck = StreamDuck(original=1.0, ducked=0.5)
+    assert plan_stream_volumes([StreamVolume(1, 0.5)], duck, True, 0.5) == StreamPlan(changes=(), duck=duck)
+
+
+PEER = "peer_conversation"
+
+
+def _factor(level, cap):
+    return pytest.approx(10 ** (-(level - cap) * 2.0 / 60))
+
+
+def test_owned_ducker_uses_the_lowest_cap_of_its_owners():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker, cap=LevelCap(max_level=8, db_per_level=2.0), owner_caps={PEER: LevelCap(max_level=12, db_per_level=2.0)})
+    owned.set_level("16")
+
+    owned.duck(owner=PEER)
+    assert ducker.duck.call_args == call(factor=_factor(16, 12))
+    owned.duck(owner="conversation")
+    assert ducker.duck.call_args == call(factor=_factor(16, 8))
+    owned.unduck(owner="conversation")
+    assert ducker.duck.call_args == call(factor=_factor(16, 12))
+    ducker.unduck.assert_not_called()
+    owned.unduck(owner=PEER)
+    ducker.unduck.assert_called_once_with()
+    assert ducker.duck.call_count == 3
+
+
+def test_owned_ducker_releases_when_the_owner_left_has_a_cap_above_the_level():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker, cap=LevelCap(max_level=8, db_per_level=2.0), owner_caps={PEER: LevelCap(max_level=12, db_per_level=2.0)})
+    owned.set_level("10")
+
+    owned.duck(owner=PEER)
+    ducker.duck.assert_not_called()
+    owned.duck(owner="conversation")
+    ducker.duck.assert_called_once_with(factor=_factor(10, 8))
+    owned.unduck(owner="conversation")
+    ducker.unduck.assert_called_once_with()
+    owned.unduck(owner=PEER)
+    ducker.unduck.assert_called_once_with()
+
+
+def test_owned_ducker_without_owner_caps_ducks_once_for_all_owners():
+    ducker = MagicMock()
+    owned = OwnedStreamDucker(ducker, cap=LevelCap(max_level=8, db_per_level=2.0))
+    owned.set_level("12")
+    owned.duck(owner="conversation")
+    owned.duck(owner=PEER)
+    ducker.duck.assert_called_once_with(factor=_factor(12, 8))

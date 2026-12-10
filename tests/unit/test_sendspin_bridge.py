@@ -108,3 +108,13 @@ def test_server_stream_ducker_gets_the_level_cap():
     owned = create_server_stream_ducker("unix:/x.sock", "sendspin-cli", Preferences(), max_level=8, db_per_level=2.0)
     assert owned._cap == LevelCap(max_level=8, db_per_level=2.0)  # pylint: disable=protected-access
     assert create_server_stream_ducker("unix:/x.sock", "sendspin-cli", Preferences())._cap is None  # pylint: disable=protected-access
+
+
+def test_bridge_passes_the_owner_caps_to_the_player():
+    player, _ = create_sendspin_player(True, "/run/sendspin-cli", "pulse", Preferences(), duck_max_volume=25, owner_caps={"peer_conversation": 40})
+    assert player._owner_caps == {"peer_conversation": 40}  # pylint: disable=protected-access
+
+
+def test_server_stream_ducker_gets_the_owner_caps():
+    owned = create_server_stream_ducker("unix:/x.sock", "sendspin-cli", Preferences(), max_level=8, db_per_level=2.0, owner_max_levels={"peer_conversation": 12})
+    assert owned._owner_caps == {"peer_conversation": LevelCap(max_level=12, db_per_level=2.0)}  # pylint: disable=protected-access

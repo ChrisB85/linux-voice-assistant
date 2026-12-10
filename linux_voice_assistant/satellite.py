@@ -15,6 +15,7 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     DeviceInfoResponse,
     GetTimeResponse,
     HomeassistantActionResponse,
+    HomeAssistantStateResponse,
     LightCommandRequest,
     ListEntitiesDoneResponse,
     ListEntitiesRequest,
@@ -22,9 +23,8 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     NumberCommandRequest,
     SelectCommandRequest,
     SubscribeHomeassistantServicesRequest,
-    SubscribeHomeAssistantStatesRequest,
     SubscribeHomeAssistantStateResponse,
-    HomeAssistantStateResponse,
+    SubscribeHomeAssistantStatesRequest,
     SubscribeStatesRequest,
     SwitchCommandRequest,
     TextCommandRequest,
@@ -879,16 +879,27 @@ class VoiceSatelliteProtocol(APIServer):
         elif isinstance(msg, HomeAssistantStateResponse):
             if self.state.music_stream_ducker is not None and msg.entity_id == self.state.duck_stream_level_entity:
                 self.state.music_stream_ducker.set_level(msg.state)
+            if self.state.peer_ducking is not None:
+                self.state.peer_ducking.set_state(msg.entity_id, msg.state)
         elif isinstance(
             msg,
-            (ListEntitiesRequest, SubscribeHomeAssistantStatesRequest, MediaPlayerCommandRequest, SwitchCommandRequest, NumberCommandRequest, SelectCommandRequest, TextCommandRequest, LightCommandRequest),
+            (
+                ListEntitiesRequest,
+                SubscribeHomeAssistantStatesRequest,
+                MediaPlayerCommandRequest,
+                SwitchCommandRequest,
+                NumberCommandRequest,
+                SelectCommandRequest,
+                TextCommandRequest,
+                LightCommandRequest,
+            ),
         ):
             for entity in self.state.entities:
                 yield from entity.handle_message(msg)
 
             # Home Assistant then sends the state of every entity asked for here as HomeAssistantStateResponse
-            if isinstance(msg, SubscribeHomeAssistantStatesRequest) and self.state.duck_stream_level_entity:
-                yield SubscribeHomeAssistantStateResponse(entity_id=self.state.duck_stream_level_entity)
+            if isinstance(msg, SubscribeHomeAssistantStatesRequest):
+                yield from self._home_assistant_state_subscriptions()
 
             # Emit peripheral event when background music starts playing.
             # Announcements (TTS) are explicitly excluded — those are covered
@@ -1245,6 +1256,14 @@ class VoiceSatelliteProtocol(APIServer):
     # Connection lifecycle
     # ------------------------------------------------------------------
 
+    def _home_assistant_state_subscriptions(self) -> Iterable[SubscribeHomeAssistantStateResponse]:
+        """The Home Assistant entities whose states LVA asks for: the level of a capped stream and the other satellites."""
+        if self.state.duck_stream_level_entity:
+            yield SubscribeHomeAssistantStateResponse(entity_id=self.state.duck_stream_level_entity)
+        if self.state.peer_ducking is not None:
+            for entity_id in self.state.peer_ducking.entity_ids:
+                yield SubscribeHomeAssistantStateResponse(entity_id=entity_id)
+
     def connection_lost(self, exc: Optional[Exception]) -> None:
         super().connection_lost(exc)
 
@@ -1282,6 +1301,9 @@ class VoiceSatelliteProtocol(APIServer):
             timer_ringing = self.state.timer_alarm.ringing
             for owner in ("conversation", "announce") if timer_ringing else ("conversation", "timer", "announce"):
                 self.unduck(owner=owner)
+            # Without Home Assistant no state of another satellite comes, so its ducking would never end
+            if self.state.peer_ducking is not None:
+                self.state.peer_ducking.reset()
 
             try:
                 self.state.tts_player.stop()

@@ -14,7 +14,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Protocol, Set, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Protocol, Set, Tuple, Union
+
+from .pulse_stream_ducker import DEFAULT_DUCK_FACTOR
 
 CONTROL_SOCKET_NAME = "control.sock"
 DUCK_MODE_PULSE = "pulse"
@@ -103,6 +105,7 @@ class SendspinPlayer:
         duck_mode: str = DUCK_MODE_PULSE,
         stream_ducker: Optional[StreamDucker] = None,
         duck_max_volume: Optional[int] = None,
+        owner_caps: Optional[Mapping[str, int]] = None,
     ) -> None:
         """
         :param socket_path: Path of the control socket of the player (``--control-socket`` of ``sendspin-cli``).
@@ -110,11 +113,15 @@ class SendspinPlayer:
         :param stream_ducker: Lowers the sound stream in ``pulse`` mode. Not used in the other modes.
         :param duck_max_volume: The most the player sounds like while ducked, 0-100 (``pulse``: its own volume, ``duck``: the group
             volume); louder music comes down to it, quieter is left alone. None ducks to half.
+        :param owner_caps: Caps of single owners instead of ``duck_max_volume`` (another satellite's conversation,
+            ``--sendspin-duck-peer-max-volume``). The lowest cap of the owners asking wins, and the player follows when an owner comes or goes.
         """
         self._duck_max_volume = duck_max_volume
+        self._owner_caps: Dict[str, int] = dict(owner_caps or {})
         self._socket_path = str(socket_path)
         self._lock = threading.Lock()
         self._ducked_from: Optional[int] = None
+        self._ducked_to: Optional[int] = None
         self._poll_thread: Optional[threading.Thread] = None
         self._reachable: Optional[bool] = None
         self._unreachable_since: Optional[float] = None
@@ -125,6 +132,9 @@ class SendspinPlayer:
         self._duck_mode = duck_mode
         # Whether the stream was asked to be ducked (``pulse`` mode)
         self._stream_ducked = False
+        # The player's own volume when its stream was ducked, and the stream volume asked for: (value, from a cap)
+        self._stream_base: Optional[int] = None
+        self._stream_factor: Optional[Tuple[float, bool]] = None
         self._stream_ducker = stream_ducker
         self._stopped_by_duck = False
 
@@ -200,9 +210,10 @@ class SendspinPlayer:
         percent = max(0, min(100, percent))
         with self._lock:
             if self._ducked_from is not None:
-                ducked = max(0, min(100, int(percent * self._duck_factor)))
+                target = self._group_target(percent)
+                ducked = percent if target is None else target
                 if self._send(f"vol {ducked}"):
-                    self._ducked_from = percent
+                    self._ducked_from, self._ducked_to = percent, ducked
                     self._notify_duck(percent, ducked)
                 return
 
@@ -242,13 +253,15 @@ class SendspinPlayer:
             self._duck_owners.discard(owner)
             _LOGGER.debug("Sendspin duck released by %s (mode %s, owners left: %s)", owner, self._duck_mode, sorted(self._duck_owners))
             if self._duck_owners:
+                # The owners left may have another cap
+                if self._stream_ducked:
+                    self._retarget_stream()
+                elif self._ducked_from is not None:
+                    self._retarget_group()
                 return
 
             if self._stream_ducked:
-                _LOGGER.debug("Asking the sound server to restore the stream of the Sendspin player")
-                self._stream_ducked = False
-                if self._stream_ducker is not None:
-                    self._stream_ducker.unduck()
+                self._restore_stream()
                 return
 
             if self._stopped_by_duck:
@@ -260,7 +273,7 @@ class SendspinPlayer:
             if self._ducked_from is None:
                 return
 
-            volume, self._ducked_from = self._ducked_from, None
+            volume, self._ducked_from, self._ducked_to = self._ducked_from, None, None
             _LOGGER.debug("Sendspin group volume restored to %d", volume)
             self._send(f"vol {volume}")
             self._notify_duck(None, None)
@@ -287,10 +300,15 @@ class SendspinPlayer:
     def _apply_duck(self) -> Optional[str]:
         """
         Lower the stream (``pulse`` mode), stop the player (``stop`` mode) or lower the group volume (``duck`` mode) if it plays. Expects the lock to be held.
+        Already ducked, the stream or the group follows the lowest cap of the owners asking now.
         :return: Why nothing was done, None if it was done or tried.
         """
-        if self._ducked_from is not None or self._stopped_by_duck or self._stream_ducked:
+        if self._stopped_by_duck:
             return "already ducked"
+        if self._stream_ducked:
+            return self._retarget_stream()
+        if self._ducked_from is not None:
+            return self._retarget_group()
 
         status = self._status()
         if status is None:
@@ -301,23 +319,11 @@ class SendspinPlayer:
         if self._duck_mode == DUCK_MODE_PULSE:
             if self._stream_ducker is None:
                 return "no stream ducker"
-            if self._duck_max_volume is not None and status.player_volume is not None:
-                factor = stream_factor_for_volume_cap(status.player_volume, self._duck_max_volume)
-                if factor is None:
-                    return f"the player volume {status.player_volume} is not above the duck cap {self._duck_max_volume}"
-                _LOGGER.debug(
-                    "Sendspin plays at %d, asking the sound server to duck its stream to %.3f, as %d (owners: %s)",
-                    status.player_volume,
-                    factor,
-                    self._duck_max_volume,
-                    sorted(self._duck_owners),
-                )
-                self._stream_ducked = True
-                self._stream_ducker.duck(factor=factor)
-                return None
-            _LOGGER.debug("Sendspin plays, asking the sound server to duck its stream (owners: %s)", sorted(self._duck_owners))
-            self._stream_ducked = True
-            self._stream_ducker.duck()
+            target = self._stream_target(status.player_volume)
+            if target is None:
+                return f"the player volume {status.player_volume} is not above the duck caps of {sorted(self._duck_owners)}"
+            self._stream_base = status.player_volume
+            self._duck_stream(target)
             return None
 
         if self._duck_mode == DUCK_MODE_STOP:
@@ -329,16 +335,99 @@ class SendspinPlayer:
         if status.volume is None:
             return "the group volume is unknown"
 
-        if self._duck_max_volume is not None:
-            if status.volume <= self._duck_max_volume:
-                return f"the group volume {status.volume} is not above the duck cap {self._duck_max_volume}"
-            ducked = max(0, self._duck_max_volume)
-        else:
-            ducked = max(0, min(100, int(status.volume * self._duck_factor)))
+        ducked = self._group_target(status.volume)
+        if ducked is None:
+            return f"the group volume {status.volume} is not above the duck caps of {sorted(self._duck_owners)}"
         if self._send(f"vol {ducked}"):
             _LOGGER.debug("Sendspin group volume ducked from %d to %d (owners: %s)", status.volume, ducked, sorted(self._duck_owners))
-            self._ducked_from = status.volume
+            self._ducked_from, self._ducked_to = status.volume, ducked
             self._notify_duck(status.volume, ducked)
+        return None
+
+    def _owner_cap(self, owner: str) -> Optional[int]:
+        return self._owner_caps.get(owner, self._duck_max_volume)
+
+    def _stream_target(self, player_volume: Optional[int]) -> Optional[Tuple[float, bool]]:
+        """
+        The stream volume for the owners asking now: the lowest any of them asks for. Expects the lock to be held.
+        :param player_volume: The player's own volume, None if unknown.
+        :return: (stream volume, whether it comes from a cap), None if the player is not above any of their caps.
+        """
+        wanted = []
+        for owner in sorted(self._duck_owners):
+            cap = self._owner_cap(owner)
+            if cap is None or player_volume is None:
+                wanted.append((DEFAULT_DUCK_FACTOR, False))
+                continue
+            factor = stream_factor_for_volume_cap(player_volume, cap)
+            wanted.append((1.0, True) if factor is None else (factor, True))
+        if not wanted:
+            return None
+        target = min(wanted, key=lambda item: item[0])
+        return None if target[0] >= 1.0 else target
+
+    def _group_target(self, volume: int) -> Optional[int]:
+        """
+        The group volume for the owners asking now (``duck`` mode): the lowest any of them asks for. Expects the lock to be held.
+        :param volume: The group volume before ducking.
+        :return: The ducked group volume, None if the group is not above any of their caps.
+        """
+        wanted = []
+        for owner in sorted(self._duck_owners):
+            cap = self._owner_cap(owner)
+            wanted.append(max(0, min(100, int(volume * self._duck_factor))) if cap is None else max(0, min(volume, cap)))
+        if not wanted or min(wanted) >= volume:
+            return None
+        return min(wanted)
+
+    def _duck_stream(self, target: Tuple[float, bool]) -> None:
+        """Ask the sound server for the stream volume. Expects the lock to be held."""
+        assert self._stream_ducker is not None
+        self._stream_ducked = True
+        self._stream_factor = target
+        if target[1]:
+            _LOGGER.debug("Sendspin plays at %s, asking the sound server to duck its stream to %.3f (owners: %s)", self._stream_base, target[0], sorted(self._duck_owners))
+            self._stream_ducker.duck(factor=target[0])
+        else:
+            _LOGGER.debug("Sendspin plays, asking the sound server to duck its stream (owners: %s)", sorted(self._duck_owners))
+            self._stream_ducker.duck()
+
+    def _restore_stream(self) -> None:
+        """Ask the sound server to give the stream its volume back. Expects the lock to be held."""
+        _LOGGER.debug("Asking the sound server to restore the stream of the Sendspin player")
+        self._stream_ducked = False
+        self._stream_factor = None
+        if self._stream_ducker is not None:
+            self._stream_ducker.unduck()
+
+    def _retarget_stream(self) -> Optional[str]:
+        """Follow the cap of the owners asking now while the stream is ducked. Expects the lock to be held."""
+        target = self._stream_target(self._stream_base)
+        if target is None:
+            self._restore_stream()
+            return f"the player volume {self._stream_base} is not above the duck caps of {sorted(self._duck_owners)}"
+        if self._stream_factor is not None and abs(self._stream_factor[0] - target[0]) < 0.0005:
+            return "already ducked"
+        self._duck_stream(target)
+        return None
+
+    def _retarget_group(self) -> Optional[str]:
+        """Follow the cap of the owners asking now while the group is ducked (``duck`` mode). Expects the lock to be held."""
+        assert self._ducked_from is not None
+        volume = self._ducked_from
+        target = self._group_target(volume)
+        if target is None:
+            if self._send(f"vol {volume}"):
+                _LOGGER.debug("Sendspin group volume restored to %d: not above the duck caps of %s", volume, sorted(self._duck_owners))
+                self._ducked_from, self._ducked_to = None, None
+                self._notify_duck(None, None)
+            return None
+        if target == self._ducked_to:
+            return "already ducked"
+        if self._send(f"vol {target}"):
+            _LOGGER.debug("Sendspin group volume ducked from %d to %d (owners: %s)", volume, target, sorted(self._duck_owners))
+            self._ducked_to = target
+            self._notify_duck(volume, target)
         return None
 
     def _duck_if_requested(self) -> None:

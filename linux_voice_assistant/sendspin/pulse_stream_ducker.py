@@ -13,13 +13,15 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import pulsectl_asyncio
 
 _LOGGER = logging.getLogger(__name__)
 
 SENDSPIN_APPLICATION_NAME = "sendspin-cli"
+# Fraction of the stream volume while ducked, unless a cap or a factor of its own is given
+DEFAULT_DUCK_FACTOR = 0.5
 _VOLUME_TOLERANCE = 0.005
 _RETRY_MIN_SECONDS = 1.0
 _RETRY_MAX_SECONDS = 60.0
@@ -81,7 +83,8 @@ def plan_stream_volumes(streams: Sequence[StreamVolume], duck: Optional[StreamDu
     :return: The changes and the ducking that is still to be restored.
 
     While ducking is requested, a stream at the volume before ducking is lowered. A stream at another volume is left alone: it already
-    is ducked, or someone changed it. When ducking ends, every stream still at the ducked volume gets its volume back. If there is no
+    is ducked, or someone changed it. A new factor while ducked (another owner with another cap) moves the streams at the volume before
+    ducking or at the old ducked volume to the new one. When ducking ends, every stream still at the ducked volume gets its volume back. If there is no
     stream at that moment, the ducking is kept, so that a stream that starts later at the ducked volume is restored.
     """
     if wanted:
@@ -90,7 +93,12 @@ def plan_stream_volumes(streams: Sequence[StreamVolume], duck: Optional[StreamDu
                 return StreamPlan(changes=(), duck=None)
             original = streams[0].volume
             duck = StreamDuck(original=original, ducked=original * factor)
-        changes = tuple((stream.index, duck.ducked) for stream in streams if _same_volume(stream.volume, duck.original) and not _same_volume(stream.volume, duck.ducked))
+        previous = duck.ducked
+        if not _same_volume(previous, duck.original * factor):
+            duck = StreamDuck(original=duck.original, ducked=duck.original * factor)
+        changes = tuple(
+            (stream.index, duck.ducked) for stream in streams if (_same_volume(stream.volume, duck.original) or _same_volume(stream.volume, previous)) and not _same_volume(stream.volume, duck.ducked)
+        )
         return StreamPlan(changes=changes, duck=duck)
 
     if duck is None:
@@ -112,7 +120,7 @@ class PulseStreamDucker:
     def __init__(
         self,
         application_name: str,
-        factor: float = 0.5,
+        factor: float = DEFAULT_DUCK_FACTOR,
         saved: Optional[StreamDuck] = None,
         server: Optional[str] = None,
         stream_required: bool = True,
@@ -312,17 +320,23 @@ class OwnedStreamDucker:
 
     Used for a player whose stream LVA reaches only in the sound server, without its control socket (``--duck-stream-server``).
     With a :class:`LevelCap` the stream comes down to the cap, from the level last given to :meth:`set_level` (from Home Assistant).
+    An owner can have a cap of its own (another satellite's conversation, ``--duck-stream-peer-max-level``); the lowest cap of the
+    owners asking wins, and the stream follows when an owner comes or goes.
     """
 
-    def __init__(self, ducker: PulseStreamDucker, cap: Optional[LevelCap] = None) -> None:
+    def __init__(self, ducker: PulseStreamDucker, cap: Optional[LevelCap] = None, owner_caps: Optional[Mapping[str, LevelCap]] = None) -> None:
         """
         :param ducker: The ducker of the stream.
         :param cap: Duck down to this cap instead of the ducker's own fraction, None for that fraction.
+        :param owner_caps: Caps of single owners instead of ``cap``.
         """
         self.ducker = ducker
         self._cap = cap
+        self._owner_caps: Dict[str, LevelCap] = dict(owner_caps or {})
         self._level: Optional[float] = None
         self._owners: Set[str] = set()
+        # The factor asked of the ducker, None while it is not ducked; (value, given explicitly)
+        self._applied: Optional[Tuple[float, bool]] = None
         self._lock = threading.Lock()
 
     def set_level(self, state: str) -> None:
@@ -344,25 +358,13 @@ class OwnedStreamDucker:
         :param owner: Who asks, for example ``conversation``.
         """
         with self._lock:
-            first = not self._owners
             self._owners.add(owner)
-            level = self._level
             _LOGGER.debug("Stream of %s ducked by %s (owners: %s)", self.ducker.application_name, owner, sorted(self._owners))
-        if not first:
-            return
-        if self._cap is None or level is None:
-            self.ducker.duck()
-            return
-        factor = self._cap.factor(level)
-        if factor is None:
-            _LOGGER.debug("Level %s is not above the cap %s, the stream of %s is left alone", level, self._cap.max_level, self.ducker.application_name)
-            return
-        _LOGGER.debug("Level %s comes down to %s: stream of %s to %.3f", level, self._cap.max_level, self.ducker.application_name, factor)
-        self.ducker.duck(factor=factor)
+            self._update()
 
     def unduck(self, owner: str) -> None:
         """
-        End the ducking of an owner. The stream gets its volume back when no owner is left.
+        End the ducking of an owner. The stream gets its volume back when no owner is left, or follows the cap of the owners left.
         :param owner: The owner that called :meth:`duck`.
         """
         with self._lock:
@@ -370,6 +372,32 @@ class OwnedStreamDucker:
                 return
             self._owners.discard(owner)
             _LOGGER.debug("Stream of %s released by %s (owners left: %s)", self.ducker.application_name, owner, sorted(self._owners))
-            if self._owners:
-                return
-        self.ducker.unduck()
+            self._update()
+
+    def _owner_factor(self, owner: str) -> Tuple[float, bool]:
+        """The stream volume an owner asks for and whether it comes from a cap (else the ducker's own fraction). Expects the lock."""
+        cap = self._owner_caps.get(owner, self._cap)
+        if cap is None or self._level is None:
+            return DEFAULT_DUCK_FACTOR, False
+        factor = cap.factor(self._level)
+        return (1.0, True) if factor is None else (factor, True)
+
+    def _update(self) -> None:
+        """Duck the stream to the lowest volume its owners ask for, or restore it. Expects the lock."""
+        wanted: List[Tuple[float, bool]] = [self._owner_factor(owner) for owner in sorted(self._owners)]
+        target = min(wanted, key=lambda item: item[0]) if wanted else None
+        if target is None or target[0] >= 1.0:
+            if target is not None:
+                _LOGGER.debug("Level %s is not above the caps of %s, the stream of %s is left alone", self._level, sorted(self._owners), self.ducker.application_name)
+            if self._applied is not None:
+                self._applied = None
+                self.ducker.unduck()
+            return
+        if self._applied is not None and abs(self._applied[0] - target[0]) < _VOLUME_TOLERANCE:
+            return
+        self._applied = target
+        if target[1]:
+            _LOGGER.debug("Level %s, owners %s: stream of %s to %.3f", self._level, sorted(self._owners), self.ducker.application_name, target[0])
+            self.ducker.duck(factor=target[0])
+        else:
+            self.ducker.duck()

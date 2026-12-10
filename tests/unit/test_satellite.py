@@ -1301,3 +1301,28 @@ class TestDuckStreamLevel:
         list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.ENTITY, state="12.0")))
         list(sat.handle_message(HomeAssistantStateResponse(entity_id="sensor.other", state="3")))
         ducker.set_level.assert_called_once_with("12.0")
+
+
+class TestPeerDucking:
+    HALL = "assist_satellite.hall"
+
+    def _sat(self, tmp_path):
+        peer = MagicMock()
+        peer.entity_ids = (self.HALL,)
+        return make_satellite(tmp_path, state_overrides={"peer_ducking": peer}), peer
+
+    def test_subscribes_to_the_other_satellites(self, tmp_path):
+        sat, _ = self._sat(tmp_path)
+        replies = list(sat.handle_message(SubscribeHomeAssistantStatesRequest()))
+        assert [r.entity_id for r in replies if isinstance(r, SubscribeHomeAssistantStateResponse)] == [self.HALL]
+
+    def test_state_of_another_satellite_goes_to_the_peer_ducking(self, tmp_path):
+        sat, peer = self._sat(tmp_path)
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.HALL, state="listening")))
+        peer.set_state.assert_called_once_with(self.HALL, "listening")
+
+    def test_last_disconnect_releases_the_peer_ducking(self, tmp_path):
+        sat, peer = self._sat(tmp_path)
+        sat.state.connections.append(sat)
+        sat.connection_lost(None)
+        peer.reset.assert_called_once_with()

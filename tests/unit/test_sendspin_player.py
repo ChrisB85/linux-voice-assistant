@@ -4,7 +4,7 @@ import logging
 import socket
 import threading
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -331,3 +331,63 @@ def test_duck_mode_with_a_cap_leaves_a_quieter_group_alone(tmp_path, fake):
     player.duck(owner="conversation")
     player.unduck(owner="conversation")
     assert fake.commands() == []
+
+
+# ---------------------------------------------------------------------------
+# Ducking caps per owner (--duck-for-satellite)
+# ---------------------------------------------------------------------------
+
+PEER = "peer_conversation"
+
+
+def _pulse_player(tmp_path, stream_ducker):
+    return SendspinPlayer(tmp_path / "control.sock", duck_mode="pulse", stream_ducker=stream_ducker, duck_max_volume=25, owner_caps={PEER: 40})
+
+
+def test_pulse_mode_uses_the_lowest_cap_of_its_owners(tmp_path, fake):
+    fake.player_volume = "64"
+    stream_ducker = MagicMock()
+    player = _pulse_player(tmp_path, stream_ducker)
+
+    player.duck(owner=PEER)
+    assert stream_ducker.duck.call_args == call(factor=pytest.approx((40 / 64) ** 0.5))
+    player.duck(owner="conversation")
+    assert stream_ducker.duck.call_args == call(factor=pytest.approx((25 / 64) ** 0.5))
+    player.unduck(owner="conversation")
+    assert stream_ducker.duck.call_args == call(factor=pytest.approx((40 / 64) ** 0.5))
+    stream_ducker.unduck.assert_not_called()
+    player.unduck(owner=PEER)
+    stream_ducker.unduck.assert_called_once_with()
+    assert stream_ducker.duck.call_count == 3
+
+
+def test_pulse_mode_releases_when_the_owner_left_has_a_cap_above_the_volume(tmp_path, fake):
+    fake.player_volume = "30"
+    stream_ducker = MagicMock()
+    player = _pulse_player(tmp_path, stream_ducker)
+
+    player.duck(owner=PEER)
+    stream_ducker.duck.assert_not_called()
+    player.duck(owner="conversation")
+    stream_ducker.duck.assert_called_once_with(factor=pytest.approx((25 / 30) ** 0.5))
+    player.unduck(owner="conversation")
+    stream_ducker.unduck.assert_called_once_with()
+    player.unduck(owner=PEER)
+    stream_ducker.unduck.assert_called_once_with()
+
+
+def test_duck_mode_uses_the_lowest_cap_of_its_owners(tmp_path, fake):
+    player = SendspinPlayer(tmp_path / "control.sock", duck_mode="duck", duck_max_volume=25, owner_caps={PEER: 40})
+    player.duck(owner=PEER)
+    player.duck(owner="conversation")
+    player.unduck(owner="conversation")
+    player.unduck(owner=PEER)
+    assert fake.commands() == ["vol 40", "vol 25", "vol 40", "vol 80"]
+
+
+def test_duck_mode_volume_set_while_ducked_keeps_the_cap(tmp_path, fake):
+    player = SendspinPlayer(tmp_path / "control.sock", duck_mode="duck", duck_max_volume=25)
+    player.duck(owner="conversation")
+    player.set_volume(60)
+    player.unduck(owner="conversation")
+    assert fake.commands() == ["vol 25", "vol 25", "vol 60"]

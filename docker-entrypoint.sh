@@ -145,6 +145,21 @@ if [ -n "${SENDSPIN_DUCK_MAX_VOLUME}" ]; then
   EXTRA_ARGS+=( "--sendspin-duck-max-volume" "$SENDSPIN_DUCK_MAX_VOLUME" )
 fi
 
+if [ -n "${SENDSPIN_DUCK_PEER_MAX_VOLUME}" ]; then
+  EXTRA_ARGS+=( "--sendspin-duck-peer-max-volume" "$SENDSPIN_DUCK_PEER_MAX_VOLUME" )
+fi
+
+if [ -n "${DUCK_FOR_SATELLITE}" ]; then
+  IFS=',' read -ra DUCK_FOR_SATELLITES <<< "$DUCK_FOR_SATELLITE"
+  for satellite in "${DUCK_FOR_SATELLITES[@]}"; do
+    EXTRA_ARGS+=( "--duck-for-satellite" "$satellite" )
+  done
+fi
+
+if [ -n "${DUCK_FOR_RELEASE_DELAY}" ]; then
+  EXTRA_ARGS+=( "--duck-for-release-delay" "$DUCK_FOR_RELEASE_DELAY" )
+fi
+
 if [ -n "${DUCK_STREAM_SERVER}" ]; then
   EXTRA_ARGS+=( "--duck-stream-server" "$DUCK_STREAM_SERVER" )
 fi
@@ -155,6 +170,10 @@ fi
 
 if [ -n "${DUCK_STREAM_MAX_LEVEL}" ]; then
   EXTRA_ARGS+=( "--duck-stream-max-level" "$DUCK_STREAM_MAX_LEVEL" )
+fi
+
+if [ -n "${DUCK_STREAM_PEER_MAX_LEVEL}" ]; then
+  EXTRA_ARGS+=( "--duck-stream-peer-max-level" "$DUCK_STREAM_PEER_MAX_LEVEL" )
 fi
 
 if [ -n "${DUCK_STREAM_DB_PER_LEVEL}" ]; then
