@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, NoReturn, Optional, TypeVar
+from typing import Callable, Dict, List, NoReturn, Optional, Tuple, TypeVar
 
 import numpy as np
 import soundcard as sc
@@ -533,6 +533,25 @@ async def main() -> None:
     )
     parser.add_argument("--arbitration-repeat-ms", type=int, default=40, help="Time between the copies of one claim")
     parser.add_argument(
+        "--arbitration-weak-floor",
+        type=float,
+        default=0.0,
+        help="When a peer detects a wake word this satellite's model scored over this value but under its threshold, claim it weakly: "
+        "the satellite that heard the word louder by --arbitration-weak-margin-db starts, though its model missed it; 0 = off",
+    )
+    parser.add_argument(
+        "--arbitration-weak-margin-db",
+        type=float,
+        default=3.0,
+        help="How much higher a weak claim's score must be than a detection's to take the word (the same on every satellite)",
+    )
+    parser.add_argument(
+        "--arbitration-weak-latest-ms",
+        type=int,
+        default=150,
+        help="How long after a peer's claim arrives this satellite may still claim the word weakly; later, the claim can reach the peer after its window",
+    )
+    parser.add_argument(
         "--arbitration-offset-db",
         type=float,
         default=0.0,
@@ -875,8 +894,10 @@ async def main() -> None:
         wake_metrics_frame_ms=args.wake_metrics_frame_ms,
         wake_near_miss_floor=args.wake_near_miss_floor,
         arbitration_score=args.arbitration_score,
+        arbitration_weak_floor=args.arbitration_weak_floor,
         arbiter=(Arbiter(friendly_name, parse_peers(args.arbitration_peers, args.arbitration_port), args.arbitration_window_ms / 1000, args.arbitration_offset_db,
-                         repeats=args.arbitration_repeats, repeat_interval_s=args.arbitration_repeat_ms / 1000)
+                         repeats=args.arbitration_repeats, repeat_interval_s=args.arbitration_repeat_ms / 1000,
+                         weak_margin_db=args.arbitration_weak_margin_db, weak_latest_s=args.arbitration_weak_latest_ms / 1000)
                  if args.arbitration_peers else None),
     )
 
@@ -1178,6 +1199,10 @@ def process_audio(
         peaks = WakePeaks(history_s, solo) if state.arbiter is not None or solo is not None else None
         if peaks is not None and state.arbiter is not None:
             state.arbiter.on_peer_only = functools.partial(_log_near_miss, state, levels, peaks)
+    # a word a peer detected and this satellite's model scored just under its threshold: claim it weakly (arbitration.Arbiter)
+    if levels is not None and state.arbiter is not None and state.arbitration_weak_floor > 0:
+        peaks = peaks or WakePeaks(history_s)
+        state.arbiter.weak_probe = functools.partial(_weak_probe, state, levels, peaks)
     stop_word_running = False
     wake_word_running = False
 
@@ -1342,6 +1367,25 @@ def _log_solo_miss(state: ServerState, levels: LevelHistory, word: str, probabil
     if state.arbiter is not None and state.arbiter.peer_claimed(word, t - NEAR_MISS_LOOKBACK_S, t + NEAR_MISS_LOOKBACK_S):
         return
     _LOGGER.info(format_near_miss(word, probability, threshold, None, None, state.wake_metrics_frame_ms, _levels_until(state, levels, t)))
+
+
+def _weak_probe(state: ServerState, levels: LevelHistory, peaks: WakePeaks, peer) -> Optional[Tuple[float, Callable[[], None]]]:
+    """A peer detected `peer.word`: when this satellite's model peaked on it over --arbitration-weak-floor but under its threshold since
+    shortly before the claim, the word's score and how to wake that model if the weak claim wins; otherwise None."""
+    best = peaks.peak(peer.word, peer.t - NEAR_MISS_LOOKBACK_S, time.monotonic())
+    source = peaks.source(peer.word)
+    if best is None or source is None or state.muted:
+        return None
+    probability, threshold = best
+    if not state.arbitration_weak_floor <= probability < threshold:
+        return None
+    history = levels.levels()
+    score = SCORES[state.arbitration_score](history, state.wake_metrics_frame_ms)
+    if score is None:
+        return None
+    _LOGGER.info(format_metrics(peer.word, probability, state.wake_metrics_frame_ms, history))
+    detection = DetectionResult(source.id, source.slot, probability, threshold)
+    return score, functools.partial(_wake_if_connected, state, source.model, detection)
 
 
 def _levels_until(state: ServerState, levels: LevelHistory, t: float) -> List[int]:

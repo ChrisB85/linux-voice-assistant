@@ -8,7 +8,12 @@ its own claim. A satellite with no peers, or whose peers are down, starts after 
 Only datagrams from the configured peers' addresses count. A claim goes out `repeats` times (one id, copies `repeat_interval_s` apart),
 because over Wi-Fi a single lost datagram made both satellites start (2026-11-17); the copies count once.
 A peer's claim this satellite did not answer with its own claim of the word within the window goes to `on_peer_only` after the window,
-so the satellite can log how close its own model came (a nearer satellite that missed the word cannot win the arbitration).
+so the satellite can log how close its own model came.
+A nearer satellite whose model stayed just under its threshold used to lose the word to a farther one that detected it (2026-12-11:
+the living room heard "Alexa" 7 dB louder at 0.823 under its 0.85, the hallway took it). With `weak_probe` set, a peer's detection
+asks this satellite's model about the same word until `weak_latest_s` after the claim arrived; a peak the probe accepts goes out as a
+weak claim. A weak claim beats a detection only by `weak_margin_db` or more, never starts without a detection in its window, and
+competes with other weak claims by score as detections do.
 """
 
 import json
@@ -33,6 +38,7 @@ class Claim:
     score: float
     t: float  # local monotonic time the claim was made or received
     id: str = ""  # the same for every copy of one claim
+    weak: bool = False  # the model stayed under its threshold: the claim only answers a peer's detection
 
 
 def parse_peers(text: str, default_port: int) -> List[Tuple[str, int]]:
@@ -46,8 +52,13 @@ def parse_peers(text: str, default_port: int) -> List[Tuple[str, int]]:
     return peers
 
 
-def beats(a: Claim, b: Claim) -> bool:
-    """Whether claim `a` wins over `b`: the higher score; the same score goes to the name first in order, so every satellite agrees."""
+def beats(a: Claim, b: Claim, weak_margin_db: float = 0.0) -> bool:
+    """Whether claim `a` wins over `b`: the higher score; the same score goes to the name first in order, so every satellite agrees.
+    A weak claim against a detection needs `weak_margin_db` more, and a detection keeps the word against a weak claim short of it."""
+    if a.weak and not b.weak:
+        return a.score >= b.score + weak_margin_db
+    if b.weak and not a.weak:
+        return b.score < a.score + weak_margin_db
     return (a.score, b.name) > (b.score, a.name)
 
 
@@ -65,6 +76,8 @@ class Arbiter:
         schedule: Optional[Callable[[float, Callable[[], None]], None]] = None,
         repeats: int = 1,
         repeat_interval_s: float = 0.0,
+        weak_margin_db: float = 0.0,
+        weak_latest_s: float = 0.0,
     ) -> None:
         self.name = name
         self.peers = peers
@@ -72,6 +85,10 @@ class Arbiter:
         self.offset_db = offset_db
         self.repeats = max(1, repeats)
         self.repeat_interval_s = repeat_interval_s
+        self.weak_margin_db = weak_margin_db
+        self.weak_latest_s = weak_latest_s
+        # set by the caller with a wake word model: peer's detection -> (score, on_win) when the own model peaked under its threshold
+        self.weak_probe: Optional[Callable[[Claim], Optional[Tuple[float, Callable[[], None]]]]] = None
         self._clock = clock
         self._send = send
         self._schedule = schedule or _timer
@@ -111,13 +128,15 @@ class Arbiter:
             return
         try:
             msg = json.loads(data)
-            claim = Claim(str(msg["name"]), str(msg["word"]), float(msg["score"]), self._clock(), str(msg.get("id", "")))
+            claim = Claim(str(msg["name"]), str(msg["word"]), float(msg["score"]), self._clock(), str(msg.get("id", "")), bool(msg.get("weak", False)))
         except (ValueError, KeyError, TypeError):
             return
         with self._lock:
             if claim.id and any(c.id == claim.id and c.name == claim.name for c in self._claims):
                 return  # a copy of a claim already received
             self._claims.append(claim)
+        if not claim.weak and self.weak_probe is not None:
+            self._probe(claim, 0.0)
         if self.on_peer_only is not None:
             self._schedule(self.window_s, lambda: self._check_answered(claim))
 
@@ -133,25 +152,45 @@ class Arbiter:
         if self.on_peer_only is not None:
             self.on_peer_only(peer)
 
+    def _probe(self, peer: Claim, elapsed: float) -> None:
+        """Ask the own model about a word a peer detected; ask again every `repeat_interval_s` until `weak_latest_s` after the claim
+        arrived (later, the weak claim could reach the peer after its window). A word with an own claim around the peer's is answered."""
+        with self._lock:
+            if peer.word in self._open or any(c.word == peer.word and abs(c.t - peer.t) <= self.window_s for c in self._own):
+                return
+        found = self.weak_probe(peer) if self.weak_probe is not None else None
+        if found is not None:
+            score, on_win = found
+            self.claim(peer.word, score, on_win, weak=True)
+            return
+        step = self.repeat_interval_s
+        if step > 0 and elapsed + step < self.weak_latest_s - 1e-9:
+            self._schedule(step, lambda: self._probe(peer, elapsed + step))
+
     def peer_claimed(self, word: str, since: float, until: float) -> bool:
         """Whether a peer claimed `word` between the local monotonic times `since` and `until`."""
         with self._lock:
             return any(c.word == word and since <= c.t <= until for c in self._claims)
 
-    def claim(self, word: str, score: Optional[float], on_win: Callable[[], None]) -> None:
+    def claim(self, word: str, score: Optional[float], on_win: Callable[[], None], weak: bool = False) -> None:
         """Tell the peers this satellite heard `word` with this score and decide after the window. No score (too little history) or no
-        peers: `on_win` at once, as without arbitration."""
-        if score is None or not self.peers:
+        peers: `on_win` at once, as without arbitration. A weak claim (the model under its threshold) never starts at once."""
+        if (score is None or not self.peers) and not weak:
             on_win()
             return
         with self._lock:
             if word in self._open:
                 return
             self._open.add(word)
-        own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12])
+        if score is None:
+            return
+        own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12], weak)
         with self._lock:
             self._own.append(own)
-        packet = json.dumps({"name": own.name, "word": own.word, "score": own.score, "id": own.id}).encode()
+        message = {"name": own.name, "word": own.word, "score": own.score, "id": own.id}
+        if weak:
+            message["weak"] = True
+        packet = json.dumps(message).encode()
         self._send_to_peers(packet)
         for n in range(1, self.repeats):
             self._schedule(n * self.repeat_interval_s, lambda: self._send_to_peers(packet))
@@ -169,12 +208,18 @@ class Arbiter:
         with self._lock:
             self._open.discard(own.word)
             rivals = [c for c in self._claims if c.word == own.word and abs(c.t - own.t) <= self.window_s]
-        winner = next((c for c in sorted(rivals, key=lambda c: (-c.score, c.name)) if beats(c, own)), None)
+        kind = " (weak)" if own.weak else ""
+        if own.weak and not any(not c.weak for c in rivals):
+            _LOGGER.info("Arbitration: weak claim of %s score=%.1f found no detection", own.word, own.score)
+            return
+        winner = next((c for c in sorted(rivals, key=lambda c: (-c.score, c.name)) if beats(c, own, self.weak_margin_db)), None)
         if winner is None:
-            _LOGGER.info("Arbitration: won %s score=%.1f against %s", own.word, own.score, [(c.name, c.score) for c in rivals])
+            _LOGGER.info("Arbitration: won %s score=%.1f%s against %s", own.word, own.score, kind,
+                         [(c.name, c.score) + (("weak",) if c.weak else ()) for c in rivals])
             on_win()
         else:
-            _LOGGER.info("Arbitration: yielded %s score=%.1f to %s score=%.1f", own.word, own.score, winner.name, winner.score)
+            _LOGGER.info("Arbitration: yielded %s score=%.1f%s to %s score=%.1f%s", own.word, own.score, kind, winner.name, winner.score,
+                         " (weak)" if winner.weak else "")
 
 
 def _timer(delay: float, fn: Callable[[], None]) -> None:

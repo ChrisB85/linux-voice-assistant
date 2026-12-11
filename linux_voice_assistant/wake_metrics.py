@@ -8,7 +8,7 @@ compared offline across satellites. Off unless --wake-metrics-seconds is set.
 
 import threading
 from collections import deque
-from typing import Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -83,16 +83,25 @@ class WakePeaks:
         self._peaks: Dict[str, Deque[Tuple[float, float, float]]] = {}
         self._lock = threading.Lock()
         self._solo = solo  # also gets every chunk, to report the peaks no satellite claimed
+        self._sources: Dict[str, Any] = {}  # word -> the active wake word whose model scored it last (a weak claim wakes it)
 
-    def add(self, word: str, t: float, probability: float, threshold: float) -> None:
-        """The best probability of `word` in the chunk scored at monotonic time `t`, with the threshold it had."""
+    def add(self, word: str, t: float, probability: float, threshold: float, source: Any = None) -> None:
+        """The best probability of `word` in the chunk scored at monotonic time `t`, with the threshold it had and the active wake word
+        that scored it."""
         with self._lock:
+            if source is not None:
+                self._sources[word] = source
             peaks = self._peaks.setdefault(word, deque())
             peaks.append((t, probability, threshold))
             while peaks and peaks[0][0] < t - self._seconds:
                 peaks.popleft()
         if self._solo is not None:
             self._solo.add(word, t, probability, threshold)
+
+    def source(self, word: str) -> Any:
+        """The active wake word (detection.ActiveWakeWord) that last scored `word`, or None."""
+        with self._lock:
+            return self._sources.get(word)
 
     def peak(self, word: str, since: float, until: float) -> Optional[Tuple[float, float]]:
         """(probability, threshold) of the best chunk of `word` scored in [since, until]; None when the model was not fed then (a

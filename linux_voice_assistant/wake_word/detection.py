@@ -205,7 +205,7 @@ def process_wake_words(
         threshold = _threshold_for_slot(state, word.slot)
         activated, best = _score(word.model, threshold, micro_inputs, oww_inputs)
         if peaks is not None and best is not None:
-            peaks.add(word.model.wake_word, now, best, threshold)
+            peaks.add(word.model.wake_word, now, best, threshold, word)
 
         if activated is None:
             continue

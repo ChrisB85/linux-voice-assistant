@@ -268,3 +268,114 @@ def test_peer_claimed_tells_whether_a_peer_claimed_the_word_in_a_time_range():
     r.now += 10
     r.claim(-30)
     assert not r.a.peer_claimed("Alexa", 109.0, 111.0)   # own claims never count
+
+
+class WeakRig(Rig):
+    """A satellite whose own model may have peaked under its threshold on a word a peer claimed: `probe` answers with that score."""
+
+    def __init__(self, name="room", probe_scores=(), margin_db=3.0, latest_s=0.15, **kw):
+        super().__init__(name=name, **kw)
+        self.a.weak_margin_db = margin_db
+        self.a.weak_latest_s = latest_s
+        self.probes = []
+        self._scores = list(probe_scores)
+        self.weak_won = 0
+        self.a.weak_probe = self._probe
+
+    def _probe(self, peer):
+        self.probes.append(peer.word)
+        score = self._scores.pop(0) if self._scores else None
+        return None if score is None else (score, self._weak_win)
+
+    def _weak_win(self):
+        self.weak_won += 1
+
+    def weak_peer(self, score, word="Alexa", name="mirror", address=PEER[0]):
+        self.a.received(json.dumps({"name": name, "word": word, "score": score, "weak": True}).encode(), address)
+
+
+def test_a_weak_claim_takes_the_word_from_a_detection_heard_much_quieter():
+    # 2026-12-11 07:57:54 living room: the room's model gave "Alexa" 0.823 under its 0.85, the hallway detected it at -40 dB (after its
+    # offset); the room heard it at -33 dB. The room claims weakly and starts; the hallway yields to it.
+    room = WeakRig(probe_scores=[-33])
+    room.peer(-40)
+    assert [(m["word"], m["score"], m.get("weak")) for m, _ in room.sent] == [("Alexa", -33.0, True)]
+    room.end()
+    assert room.weak_won == 1 and room.won == 0
+    hallway = Rig(name="mirror")
+    hallway.a.weak_margin_db = 3.0                     # every satellite has the same margin (unit flag)
+    hallway.claim(-40)
+    hallway.now += 0.05
+    hallway.a.received(json.dumps({"name": "room", "word": "Alexa", "score": -33.0, "weak": True}).encode(), PEER[0])
+    hallway.end()
+    assert hallway.won == 0
+
+
+def test_a_weak_claim_within_the_margin_leaves_the_word_to_the_detection():
+    # 2026-12-10 20:27:48: the hallway peaked under its threshold 1 dB over the room's detection; a near tie stays with the detection
+    room = WeakRig(probe_scores=[-38])
+    room.peer(-40)
+    room.end()
+    assert room.weak_won == 0
+    hallway = Rig(name="mirror")
+    hallway.a.weak_margin_db = 3.0                     # every satellite has the same margin (unit flag)
+    hallway.claim(-40)
+    hallway.a.received(json.dumps({"name": "room", "word": "Alexa", "score": -38.0, "weak": True}).encode(), PEER[0])
+    hallway.end()
+    assert hallway.won == 1
+
+
+def test_a_weak_claim_never_starts_without_a_detection_in_its_window():
+    r = WeakRig()
+    r.a.claim("Alexa", -20, r._weak_win, weak=True)
+    r.weak_peer(-50)                                   # another satellite under its threshold too: nobody detected the word
+    r.end()
+    assert r.weak_won == 0
+
+
+def test_two_weak_claims_compete_by_score_and_need_the_margin_over_the_detection():
+    r = WeakRig(probe_scores=[-30], peers=(PEER, ("10.0.0.3", 6056)))
+    r.peer(-40)
+    r.weak_peer(-28, name="bedroom", address="10.0.0.3")
+    r.end()
+    assert r.weak_won == 0                             # the bedroom's weak claim is higher and also 12 dB over the detection
+
+
+def test_the_probe_is_asked_again_until_the_latest_time_for_a_weak_claim():
+    # the satellite's own model may peak a little after the peer's claim arrives: the detections of one word spread up to ~250 ms
+    r = WeakRig(probe_scores=[None, None, -30], latest_s=0.12)
+    delays = []
+    r.a._schedule = lambda delay, fn: (delays.append(delay), r.pending.append(fn))
+    r.peer(-40)
+    r.end()
+    assert r.probes == ["Alexa"] * 3 and r.weak_won == 1
+    late = WeakRig(latest_s=0.12)
+    late.a._schedule = lambda delay, fn: late.pending.append(fn)
+    late.peer(-40)
+    late.end()
+    assert len(late.probes) == 1 + 2                   # at 0, 40 and 80 ms (the copies' interval); 120 ms is the last moment, not past it
+
+
+def test_no_probe_for_a_weak_peer_claim_or_a_word_this_satellite_claimed():
+    r = WeakRig(probe_scores=[-30])
+    r.weak_peer(-40)
+    assert r.probes == []
+    r.now += 5
+    r.claim(-35)
+    r.peer(-40)
+    assert r.probes == []
+
+
+def test_a_claim_without_the_weak_field_is_a_detection():
+    # satellites on an older build send no "weak"
+    r = WeakRig(probe_scores=[-30])
+    r.a.received(json.dumps({"name": "mirror", "word": "Alexa", "score": -40}).encode(), PEER[0])
+    r.end()
+    assert r.weak_won == 1
+
+
+def test_without_a_probe_peer_claims_make_no_weak_claim():
+    r = Rig()
+    r.peer(-40)
+    r.end()
+    assert r.sent == []
