@@ -7,17 +7,20 @@ import numpy as np
 from aioesphomeapi.api_pb2 import VoiceAssistantAudio
 
 from linux_voice_assistant.endpointer import ShortBurstEndpointer
-from linux_voice_assistant.satellite import VoiceSatelliteProtocol
+from linux_voice_assistant.pipeline import StandardPipeline
 
 
 def block(rms: int) -> bytes:
     return np.full(1024, rms, dtype="<i2").tobytes()
 
 
-def _satellite() -> VoiceSatelliteProtocol:
-    s = VoiceSatelliteProtocol.__new__(VoiceSatelliteProtocol)
+def _satellite() -> StandardPipeline:
+    # The pipeline streams the audio since upstream #730; the tests keep reading what it sent as s.send_messages
+    s = StandardPipeline.__new__(StandardPipeline)
     s.state = SimpleNamespace(muted=False, follow_up_timeout=5, listen_timeout=0)  # type: ignore[assignment]
-    s.send_messages = MagicMock()  # type: ignore[method-assign]
+    s.send_messages = MagicMock()  # type: ignore[attr-defined]
+    s._connection = SimpleNamespace(send_messages=s.send_messages)  # type: ignore[assignment]
+    s._followup_stream = False
     s._is_streaming_audio = True
     s._vad_started = False
     s._endpointer = ShortBurstEndpointer()

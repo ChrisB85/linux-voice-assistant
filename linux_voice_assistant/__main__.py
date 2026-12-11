@@ -37,6 +37,9 @@ from .mpv_player import MpvMediaPlayer
 from .network import EsphomeEndpoint, follow_interface_address
 from .peer_ducking import PEER_CONVERSATION_OWNER, PeerConversationDucking
 from .peripheral_api import LVAEvent, PeripheralAPIServer
+from .pipeline.choice import stored_pipeline_choice
+from .player.output_devices import list_output_devices, output_device_exists
+from .player.system_volume import apply_startup_volume, create_system_volume, start_system_volume
 from .satellite import VoiceSatelliteProtocol
 from .sendspin.bridge import create_sendspin_player, create_server_stream_ducker, start_sendspin_bridge, start_server_stream_ducker
 from .startup_paths import check_paths, log_path_errors, required_paths
@@ -51,9 +54,9 @@ from .util import (
     resolve_mac_address,
     warn_about_removed_options,
 )
+from .wake_word.detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
+from .wake_word.names import replace_hidden_wake_words
 from .wake_word.wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
-from .wake_word.wake_word_detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
-from .wake_word.wake_word_names import replace_hidden_wake_words
 from .arbitration import Arbiter, parse_peers
 from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, NEAR_MISS_LOOKBACK_S, LevelHistory, SoloMisses, WakePeaks, format_metrics, format_near_miss, SCORES
 from .webrtc import WebRTCProcessor
@@ -102,6 +105,15 @@ async def main() -> None:
     parser.add_argument(
         "--music-output-device",
         help="mpv name for the music/media output device (defaults to --audio-output-device)",
+    )
+    parser.add_argument(
+        "--enable-volume-hardware-sync",
+        type=int,
+        default=0,
+        choices=(0, 1),
+        help="1 sets LVA's volume on the sink of --audio-output-device (and --music-output-device) in PulseAudio/PipeWire instead of in its own players, "
+        "and takes over changes of that sink volume (for example from the volume buttons of a USB speaker); the players then stay at 100 %%. "
+        "0 sets the volume in LVA's own players (default: %(default)s)",
     )
     parser.add_argument(
         "--mpv-player-duck-mode",
@@ -416,13 +428,23 @@ async def main() -> None:
         choices=(0, 1),
         help="1 plays --continue-conversation-sound when the microphone re-opens for a follow-up question, 0 does not (default: %(default)s)",
     )
+    parser.add_argument(
+        "--voice-pipeline",
+        default=None,
+        choices=("standard", "second_verification", "incubator"),
+        help=(
+            "Sets the select 'Voice pipeline' at startup and stores it. second_verification only runs while Home Assistant asks "
+            "for wake word audio, incubator is a placeholder; otherwise the standard pipeline runs. "
+            "Not set: the stored value is kept (standard until changed)"
+        ),
+    )
     # ------------------------------------------------------------------
     # Peripheral API (LEDs, buttons, HAT boards)
     # ------------------------------------------------------------------
     parser.add_argument(
         "--peripheral-host",
-        default="0.0.0.0",
-        help="Bind address for the peripheral WebSocket API (default: 0.0.0.0)",
+        default="127.0.0.1",
+        help="Bind address for the peripheral WebSocket API. The default accepts connections from this machine only, 0.0.0.0 accepts them from every device on the network (the API has no authentication) (default: %(default)s)",
     )
     parser.add_argument(
         "--peripheral-port",
@@ -458,17 +480,16 @@ async def main() -> None:
     )
     parser.add_argument(
         "--peripheral-startup-wait",
-        type=float,
-        default=2.0,
+        default=None,
         metavar="SECONDS",
-        help="Seconds to wait for peripherals to connect and register their entities before HA enumerates the ESPHome API (default: %(default)s; set 0 to skip).",
+        help="Removed and ignored, LVA no longer waits for peripherals at startup",
     )
     # ------------------------------------------------------------------
     parser.add_argument(
         "--timer-max-ring-seconds",
         type=float,
         default=900.0,  # 15 minutes
-        help="Seconds before a ringing timer auto-stops (default: 900)",
+        help="Seconds before a ringing timer auto-stops, 0 = ring until stopped (default: 900)",
     )
     parser.add_argument(
         "--timer-list-sync",
@@ -564,11 +585,13 @@ async def main() -> None:
     if args.list_output_devices:
         from mpv import MPV
 
-        player = MPV()
+        output_devices = list_output_devices(MPV).devices
+        if output_devices is None:
+            sys.exit(1)
         print("Audio output devices:")
         print("=" * 14)
 
-        for speaker in player.audio_device_list:  # type: ignore
+        for speaker in output_devices:
             print(speaker["name"] + ":", speaker["description"])
         return
 
@@ -646,7 +669,7 @@ async def main() -> None:
     # Resolve version
     version = get_version()
     _LOGGER.info("Version: %s", version)
-    warn_about_removed_options(args.wake_word_dir, args.download_dir)
+    warn_about_removed_options(args.wake_word_dir, args.download_dir, peripheral_startup_wait=args.peripheral_startup_wait)
 
     # Resolve esphome version
     esphome_version = get_esphome_version()
@@ -666,13 +689,7 @@ async def main() -> None:
         _exit_with_input_devices()
 
     # Validate output devices, mpv silently accepts unknown names
-    for output_device in (args.audio_output_device, args.music_output_device):
-        if output_device and not _output_device_exists(output_device):
-            _LOGGER.error("Audio output device %r not found.", output_device)
-            _LOGGER.error("Available output devices:")
-            for idx, speaker in enumerate(_list_output_devices()):
-                _LOGGER.error("  [%d] %s: %s", idx, speaker["name"], speaker["description"])
-            sys.exit(1)
+    _check_output_devices([device for device in (args.audio_output_device, args.music_output_device) if device])
 
     # Load available wake words
     wake_word_root = Path(args.wake_word_root_dir)
@@ -718,6 +735,8 @@ async def main() -> None:
 
     if args.enable_thinking_sound:
         preferences.thinking_sound = 1
+
+    preferences.voice_pipeline = stored_pipeline_choice(preferences.voice_pipeline, args.voice_pipeline).value
 
     if args.mic_auto_gain or args.mic_noise_suppression:
         try:
@@ -815,6 +834,7 @@ async def main() -> None:
             owner_max_levels=_peer_caps(args.duck_stream_peer_max_level),
         ),
         duck_stream_level_entity=args.duck_stream_level_entity,
+        system_volume=create_system_volume(args.enable_volume_hardware_sync == 1, (args.audio_output_device, args.music_output_device), sendspin_bridge=sendspin_player is not None),
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
         timer_finished_sound=args.timer_finished_sound,
@@ -840,6 +860,7 @@ async def main() -> None:
         stop_word_threshold=initial_threshold,
         button_controls_locked=initial_button_controls_locked,
         muted=initial_muted,
+        voice_pipeline=preferences.voice_pipeline,
         remote_unmute_enabled=args.enable_remote_unmute == 1,
         mic_volume=preferences.mic_volume,
         follow_up_timeout=preferences.follow_up_timeout,
@@ -871,13 +892,10 @@ async def main() -> None:
         state.preferences.save(state.preferences_path)
         state.wake_words_changed = True
 
-    if args.enable_thinking_sound or args.mic_volume is not None or args.mic_auto_gain or args.mic_noise_suppression:
+    if args.enable_thinking_sound or args.voice_pipeline is not None or args.mic_volume is not None or args.mic_auto_gain or args.mic_noise_suppression:
         state.preferences.save(state.preferences_path)
 
-    initial_volume_percent = int(round(initial_volume * 100))
-    state.music_player.set_volume(initial_volume_percent)
-    state.tts_player.set_volume(initial_volume_percent)
-    state.alarm_player.set_volume(initial_volume_percent)
+    apply_startup_volume(initial_volume, (state.music_player, state.tts_player, state.alarm_player), state.system_volume)
 
     # ------------------------------------------------------------------
     # Peripheral API (optional – LEDs, buttons, HAT boards)
@@ -1004,24 +1022,14 @@ async def main() -> None:
     if peripheral_api is not None:
         await peripheral_api.start()
         await peripheral_api.emit_event(LVAEvent.ZEROCONF, {"status": "getting_started"})
-
-        # Give peripherals a window to connect and register their Light
-        # entities before HA enumerates over the ESPHome native API. The
-        # ESPHome server is bound but not yet serving (serve_forever runs
-        # below), so any HA connection sits queued in the kernel for the
-        # duration of this wait. Peripherals that register later still
-        # work, but the new entities only show up in HA after the
-        # integration reconnects.
-        if args.peripheral_startup_wait > 0:
-            _LOGGER.info(
-                "Waiting %.1fs for peripherals to register entities…",
-                args.peripheral_startup_wait,
-            )
-            await asyncio.sleep(args.peripheral_startup_wait)
+        if not state.connected:
+            # The ESPHome server already serves, so Home Assistant may have connected before the peripheral API started
+            await peripheral_api.emit_event(LVAEvent.LVA_STATUS, {"status": "starting"})
 
     countdown = loop.create_task(state.timer_alarm.run_countdown())
     sendspin_stream_ducking = start_sendspin_bridge(state, sendspin_stream_ducker)
     server_stream_ducking = start_server_stream_ducker(state)
+    system_volume_following = start_system_volume(state)
 
     endpoint = EsphomeEndpoint(
         state=state,
@@ -1033,6 +1041,8 @@ async def main() -> None:
 
     try:
         _LOGGER.info("Server started (host=%s, port=%s)", host_ip_address, args.port)
+        if peripheral_api is not None and not state.connected:
+            await peripheral_api.emit_event(LVAEvent.LVA_STATUS, {"status": "started"})
         if network_interface and not args.host:
             await follow_interface_address(
                 interface=network_interface,
@@ -1052,6 +1062,8 @@ async def main() -> None:
             sendspin_stream_ducking.cancel()
         if server_stream_ducking is not None:
             server_stream_ducking.cancel()
+        if system_volume_following is not None:
+            system_volume_following.cancel()
         await endpoint.close()
         if process_audio_thread is not None:
             process_audio_thread.join()
@@ -1070,20 +1082,26 @@ def _peer_caps(cap: Optional[_Cap]) -> Dict[str, _Cap]:
     return {} if cap is None else {PEER_CONVERSATION_OWNER: cap}
 
 
-def _list_output_devices() -> list:
-    """Return the audio output devices reported by mpv."""
+def _check_output_devices(devices: List[str]) -> None:
+    """
+    Exit with status 1 if mpv does not know one of the output devices. Skips the check with a warning if mpv does not report its devices.
+    :param devices: Device names of --audio-output-device and --music-output-device that are set.
+    """
+    if not devices:
+        return
     from mpv import MPV
 
-    return list(MPV().audio_device_list)  # type: ignore
-
-
-def _output_device_exists(device: str) -> bool:
-    """
-    Check whether mpv knows the given output device.
-    :param device: Device name as passed to --audio-output-device, a bare driver name like "pulse" matches any "pulse/..." device.
-    """
-    names = [speaker["name"] for speaker in _list_output_devices()]
-    return device in names or any(name.startswith(f"{device}/") for name in names)
+    output_devices = list_output_devices(MPV).devices
+    if output_devices is None:
+        _LOGGER.warning("Cannot check the audio output devices %s, starting without the check", devices)
+        return
+    for device in devices:
+        if not output_device_exists(device, output_devices):
+            _LOGGER.error("Audio output device %r not found.", device)
+            _LOGGER.error("Available output devices:")
+            for idx, speaker in enumerate(output_devices):
+                _LOGGER.error("  [%d] %s: %s", idx, speaker["name"], speaker["description"])
+            sys.exit(1)
 
 
 def _setup_logging(args: argparse.Namespace) -> None:
@@ -1201,7 +1219,8 @@ def process_audio(
                     if not audio_chunk:
                         continue
 
-                satellite = state.satellite if hasattr(state.satellite, "_is_streaming_audio") else None
+                # A satellite still in its __init__ has no pipeline yet and is skipped
+                satellite = state.satellite if hasattr(state.satellite, "pipeline") else None
                 # Without Home Assistant only the stop word of a ringing timer is listened for
                 if satellite is None and not state.timer_alarm.ringing:
                     continue
@@ -1267,13 +1286,13 @@ def process_audio(
                     # data=ch0 (after WebRTC gain/noise suppression), data2=ch0 before any WebRTC processing
                     audio_chunk_2 = audio_chunk_unprocessed
                     if satellite is not None:
-                        satellite.handle_audio(audio_chunk, audio_chunk_2)
+                        satellite.pipeline.handle_audio(audio_chunk, audio_chunk_2)
 
                     assert micro_features is not None
                     micro_inputs.clear()
                     micro_inputs.extend(micro_features.process_streaming(audio_chunk))
 
-                    wake_word_running = gate_wake_words(wake_words, oww_features, satellite is None or satellite.pipeline_active, wake_word_running)
+                    wake_word_running = gate_wake_words(wake_words, oww_features, satellite is None or satellite.pipeline.active, wake_word_running)
                     if wake_word_running and satellite is not None:
                         if has_oww:
                             assert oww_features is not None
@@ -1308,7 +1327,7 @@ def _on_wake_word(state: ServerState, satellite, wake_word, detection: Detection
         score = SCORES[state.arbitration_score](levels.levels(), state.wake_metrics_frame_ms)
         state.arbiter.claim(wake_word.wake_word, score, functools.partial(_wake_if_connected, state, wake_word, detection))
     else:
-        satellite.wakeup(wake_word, detection)
+        satellite.pipeline.wakeup(wake_word, detection)
 
 
 def _log_near_miss(state: ServerState, levels: LevelHistory, peaks: WakePeaks, peer) -> None:
@@ -1335,7 +1354,7 @@ def _levels_until(state: ServerState, levels: LevelHistory, t: float) -> List[in
 def _wake_if_connected(state: ServerState, wake_word, detection: Optional[DetectionResult] = None) -> None:
     """The arbitration's winner starts the conversation, if Home Assistant is still connected when the window ends."""
     if state.satellite is not None:
-        state.satellite.wakeup(wake_word, detection)
+        state.satellite.pipeline.wakeup(wake_word, detection)
 
 
 def _float_to_pcm16(samples: np.ndarray, scalar: float) -> bytes:

@@ -7,17 +7,14 @@ from unittest.mock import MagicMock
 
 from linux_voice_assistant.player.libmpv import LibMpvPlayer
 from linux_voice_assistant.player.state import PlayerState
-from linux_voice_assistant.satellite import VoiceSatelliteProtocol
+from linux_voice_assistant.pipeline import StandardPipeline
+
+from .unit.conftest import make_state
 
 
-def _satellite() -> VoiceSatelliteProtocol:
-    satellite = VoiceSatelliteProtocol.__new__(VoiceSatelliteProtocol)
-    satellite.state = SimpleNamespace(  # type: ignore[assignment]
-        tts_player=MagicMock(),
-        stop_word_requests=MagicMock(),
-    )
-    satellite._timer_finished = False
-    return satellite
+def _pipeline(tmp_path) -> StandardPipeline:
+    # Stopping moved into the voice pipeline with upstream #730
+    return StandardPipeline(make_state(tmp_path), MagicMock())
 
 
 def _player() -> LibMpvPlayer:
@@ -29,12 +26,12 @@ def _player() -> LibMpvPlayer:
     return player
 
 
-def test_stopping_tts_logs_at_info(caplog):
-    satellite = _satellite()
+def test_stopping_tts_logs_at_info(tmp_path, caplog):
+    pipeline = _pipeline(tmp_path)
     with caplog.at_level(logging.INFO):
-        satellite.stop_listening()
+        pipeline.stop_listening()
 
-    assert any(r.levelno == logging.INFO and "TTS response stopped manually" in r.getMessage() for r in caplog.records)
+    assert any(r.levelno == logging.INFO and "Pipeline stopped manually" in r.getMessage() for r in caplog.records)
 
 
 def test_end_of_file_logs_its_reason_at_info(caplog):

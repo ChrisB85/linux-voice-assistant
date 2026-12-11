@@ -129,6 +129,10 @@ if [ -n "${MPV_PLAYER_DUCK_MODE}" ]; then
   EXTRA_ARGS+=( "--mpv-player-duck-mode" "$MPV_PLAYER_DUCK_MODE" )
 fi
 
+if [ -n "${ENABLE_VOLUME_HARDWARE_SYNC}" ]; then
+  EXTRA_ARGS+=( "--enable-volume-hardware-sync" "$ENABLE_VOLUME_HARDWARE_SYNC" )
+fi
+
 if [ -n "${ENABLE_SENDSPIN_BRIDGE}" ]; then
   EXTRA_ARGS+=( "--enable-sendspin-bridge" "$ENABLE_SENDSPIN_BRIDGE" )
 fi
@@ -210,6 +214,10 @@ fi
 
 if [ -n "${ENABLE_CONTINUE_CONVERSATION_SOUND}" ]; then
   EXTRA_ARGS+=( "--enable-continue-conversation-sound" "$ENABLE_CONTINUE_CONVERSATION_SOUND" )
+fi
+
+if [ -n "${VOICE_PIPELINE}" ]; then
+  EXTRA_ARGS+=( "--voice-pipeline" "$VOICE_PIPELINE" )
 fi
 
 if [ "$LISTEN_DURING_WAKE_SOUND" = "1" ]; then

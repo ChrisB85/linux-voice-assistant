@@ -16,6 +16,10 @@ The image workflows are joined by [e2e-tests.yml](.github/workflows/e2e-tests.ym
 
 The unit test workflow ([unit-tests.yml](.github/workflows/unit-tests.yml)) publishes its result the same way: `./script/tests --junitxml=<file>` writes a JUnit XML, `.github/scripts/junit_summary.py` turns it into the job summary and failure annotations (a long test list is collapsed), and the XML is uploaded as the artifact `unit-results`.
 
+## Package version
+
+The image builds check out the full Git history with tags (`fetch-depth: 0`) and run `.github/scripts/package_version.sh`, which derives the version of the `linux-voice-assistant` package from the Git tags with setuptools-scm (pinned in the script), the same way a local installation does. The Docker build context has no `.git`, so the version is passed to the build as the build argument `VERSION`; the `Dockerfile` hands it to setuptools-scm for this package only. Release: `2.1.1`, nightly: `2.1.2.dev11+g572dec1`, pull request: `2.1.2.dev3+gabc1234.pr319`. A build without `VERSION` (for example the Docker-Compose-Test) gets `0+unknown`. See [Version](../docs/behavior.md#version).
+
 ## Detailed Description
 
 ### Release Workflow (`docker-build-release.yml`)
@@ -74,7 +78,7 @@ Migration notes for breaking changes are collected in `breaking_change.md` (neve
 
 | Workflow | Trigger | What it does |
 |----------|---------|--------------|
-| [pr-labels.yaml](.github/workflows/pr-labels.yaml) | PR opened/edited (`pull_request`) | Fails the check unless exactly one box of "Types of changes" is ticked in the PR description, and, for "Breaking change", unless the "Breaking change migration" section has text. Stores the ticked type in the artifact `pr-type`. It sets no label itself (read-only token). |
+| [pr-labels.yaml](.github/workflows/pr-labels.yaml) | PR opened/edited (`pull_request`) | Fails the check unless exactly one box of "Types of changes" is ticked in the PR description (a box may be wrapped onto indented continuation lines, as when a description is written in an editor with a line length limit), and, for "Breaking change", unless the "Breaking change migration" section has text. Stores the ticked type in the artifact `pr-type`. It sets no label itself (read-only token). |
 | [pr-label-apply.yml](.github/workflows/pr-label-apply.yml) | "PR Labels" finished (`workflow_run`) | Sets the label of the ticked type and removes the other type labels (only the nine types, other labels stay). It reads the type from the artifact and accepts only a known type, and the PR must still have the commit that was checked. It runs code of `main` only. The job uses the environment `pr-label`: with required reviewers, a maintainer approves each run, otherwise it runs at once. A change to this workflow takes effect after it is merged. |
 | [breaking-change-log.yml](.github/workflows/breaking-change-log.yml) | Push to `main` | Looks up the merged PRs of the latest 30 commits. For every PR with the `breaking-change` label or the ticked "Breaking change" type, adds `#<number> <title>` and the migration text at the top of the `## Unreleased` section and pushes to `main`. A PR that is already listed is not added twice, so a run that was replaced in the concurrency group loses nothing. A breaking change without migration text is only reported as a warning. |
 | [gen_changelog.yml](.github/workflows/gen_changelog.yml) | Release published as a full release, or a prerelease turned into a release (not while it is a prerelease); can also be started by hand with the tag of a published release | Renames `## Unreleased` to `## <tag> (<date>)`, appends the entries as `## Breaking change migration` to the release notes (before `CHANGELOG.md` is generated from them) and pushes the file to `main`. |

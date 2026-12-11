@@ -139,11 +139,11 @@ class TestInit:
 
     def test_pipeline_not_active_on_start(self, tmp_path):
         sat = make_satellite(tmp_path)
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
 
     def test_not_streaming_audio_on_start(self, tmp_path):
         sat = make_satellite(tmp_path)
-        assert sat._is_streaming_audio is False
+        assert sat.pipeline._is_streaming_audio is False
 
     def test_not_muted_on_start(self, tmp_path):
         sat = make_satellite(tmp_path)
@@ -248,9 +248,9 @@ class TestSetMuted:
 
     def test_muting_stops_audio_streaming(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._is_streaming_audio = True
+        sat.pipeline._is_streaming_audio = True
         sat._set_muted(True)
-        assert sat._is_streaming_audio is False
+        assert sat.pipeline._is_streaming_audio is False
 
     def test_muting_is_saved_in_preferences(self, tmp_path):
         sat = make_satellite(tmp_path)
@@ -273,13 +273,13 @@ class TestMutedDuringConversation:
     def _run_muted_before_reply(sat, continue_conversation="1"):
         from aioesphomeapi import VoiceAssistantEventType
 
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {"url": "http://example.com/tts.mp3"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {"url": "http://example.com/tts.mp3"})
         sat._set_muted(True)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "co tam"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_END, {"continue_conversation": continue_conversation})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END, {"url": "http://example.com/tts.mp3"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "co tam"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_END, {"continue_conversation": continue_conversation})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END, {"url": "http://example.com/tts.mp3"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
 
     def test_reply_is_not_played_while_muted(self, tmp_path):
         sat = make_satellite(tmp_path)
@@ -290,7 +290,7 @@ class TestMutedDuringConversation:
     def test_run_end_while_muted_leaves_the_pipeline(self, tmp_path):
         sat = make_satellite(tmp_path)
         self._run_muted_before_reply(sat)
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
         assert not sat.state.stop_word_requests.active
 
     def test_run_end_while_muted_plays_no_pipeline_ended_sound(self, tmp_path):
@@ -311,7 +311,7 @@ class TestMutedDuringConversation:
         sat = make_satellite(tmp_path)
         self._run_muted_before_reply(sat)
         sat._set_muted(False)
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
         sat.state.tts_player.play.assert_called_with(sat.state.unmute_sound)
 
 
@@ -416,23 +416,23 @@ class TestSensitivitySetters:
 class TestHandleAudio:
     def test_does_not_send_when_not_streaming(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._is_streaming_audio = False
-        sat.handle_audio(b"\x00" * 320)
+        sat.pipeline._is_streaming_audio = False
+        sat.pipeline.handle_audio(b"\x00" * 320)
         sat._writelines.assert_not_called()
 
     def test_does_not_send_when_muted(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._is_streaming_audio = True
+        sat.pipeline._is_streaming_audio = True
         sat.state.muted = True
-        sat.handle_audio(b"\x00" * 320)
+        sat.pipeline.handle_audio(b"\x00" * 320)
         sat._writelines.assert_not_called()
 
     def test_sends_when_streaming_and_not_muted(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._is_streaming_audio = True
+        sat.pipeline._is_streaming_audio = True
         sat.state.muted = False
         sat._loop = None
-        sat.handle_audio(b"\x00" * 320)
+        sat.pipeline.handle_audio(b"\x00" * 320)
         sat._writelines.assert_called()
 
 
@@ -444,38 +444,38 @@ class TestHandleAudio:
 class TestPlayTts:
     def test_does_not_play_when_no_url(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_url = None
-        sat.play_tts()
+        sat.pipeline._tts_url = None
+        sat.pipeline.play_tts()
         sat.state.tts_player.play.assert_not_called()
 
     def test_does_not_play_when_already_played(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_url = "http://example.com/tts.mp3"
-        sat._tts_played = True
-        sat.play_tts()
+        sat.pipeline._tts_url = "http://example.com/tts.mp3"
+        sat.pipeline._tts_played = True
+        sat.pipeline.play_tts()
         sat.state.tts_player.play.assert_not_called()
 
     def test_plays_tts_url(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_url = "http://example.com/tts.mp3"
-        sat._tts_played = False
-        sat.play_tts()
+        sat.pipeline._tts_url = "http://example.com/tts.mp3"
+        sat.pipeline._tts_played = False
+        sat.pipeline.play_tts()
         sat.state.tts_player.play.assert_called_once()
         args, _ = sat.state.tts_player.play.call_args
         assert args[0] == "http://example.com/tts.mp3"
 
     def test_sets_tts_played_flag(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_url = "http://example.com/tts.mp3"
-        sat._tts_played = False
-        sat.play_tts()
-        assert sat._tts_played is True
+        sat.pipeline._tts_url = "http://example.com/tts.mp3"
+        sat.pipeline._tts_played = False
+        sat.pipeline.play_tts()
+        assert sat.pipeline._tts_played is True
 
     def test_requests_the_stop_word(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_url = "http://example.com/tts.mp3"
-        sat._tts_played = False
-        sat.play_tts()
+        sat.pipeline._tts_url = "http://example.com/tts.mp3"
+        sat.pipeline._tts_played = False
+        sat.pipeline.play_tts()
         assert sat.state.stop_word_requests.active
 
 
@@ -493,9 +493,9 @@ class TestPeripheralStatusProperties:
 
     def test_announcing_follows_the_announcement_flag(self, tmp_path):
         sat = make_satellite(tmp_path)
-        assert sat.announcing is False
-        sat._announce_ducking = True
-        assert sat.announcing is True
+        assert sat.pipeline.announcing is False
+        sat.pipeline._announce_ducking = True
+        assert sat.pipeline.announcing is True
 
 
 class TestTimerEventsGoToTheTimerList:
@@ -533,19 +533,19 @@ class TestTimerEventsGoToTheTimerList:
 class TestStopListening:
     def test_stop_clears_pipeline_active(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._pipeline_active = True
-        sat.stop_listening()
-        assert sat._pipeline_active is False
+        sat.pipeline._pipeline_active = True
+        sat.pipeline.stop_listening()
+        assert sat.pipeline._pipeline_active is False
 
     def test_stop_releases_the_stop_word(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat.state.stop_word_requests.request("speech", lambda: None)
-        sat.stop_listening()
+        sat.pipeline.stop_listening()
         assert not sat.state.stop_word_requests.active
 
     def test_stop_calls_tts_player_stop(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.stop_listening()
+        sat.pipeline.stop_listening()
         sat.state.tts_player.stop.assert_called()
 
 
@@ -557,19 +557,19 @@ class TestStopListening:
 class TestWakeWordDetectionEvent:
     def test_wakeup_emits_slot_and_score(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._emit = MagicMock()
+        sat.pipeline._emit = MagicMock()
 
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("hey_jarvis", 1, 0.93))
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("hey_jarvis", 1, 0.93))
 
-        sat._emit.assert_called_once_with(LVAEvent.WAKE_WORD_DETECTED, {"wake_word_id": "hey_jarvis", "slot": 1, "score": 0.93})
+        sat.pipeline._emit.assert_called_once_with(LVAEvent.WAKE_WORD_DETECTED, {"wake_word_id": "hey_jarvis", "slot": 1, "score": 0.93})
 
     def test_wakeup_without_detection_has_no_data(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._emit = MagicMock()
+        sat.pipeline._emit = MagicMock()
 
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"))
 
-        sat._emit.assert_called_once_with(LVAEvent.WAKE_WORD_DETECTED, None)
+        sat.pipeline._emit.assert_called_once_with(LVAEvent.WAKE_WORD_DETECTED, None)
 
 
 class TestWakeWordPhraseLogging:
@@ -578,16 +578,17 @@ class TestWakeWordPhraseLogging:
         sat.send_messages = MagicMock()
 
         with caplog.at_level("DEBUG"):
-            sat._start_audio_streaming("Hey Jarvis")
+            sat.pipeline._start_audio_streaming("Hey Jarvis")
 
         assert "with wake_word_phrase 'Hey Jarvis'" in caplog.text
 
     def test_streaming_after_wake_sound_logs_phrase(self, tmp_path, caplog):
         sat = make_satellite(tmp_path)
         sat.send_messages = MagicMock()
+        sat.pipeline._pipeline_active = True
 
         with caplog.at_level("DEBUG"):
-            sat._on_wakeup_sound_finished("Hey Jarvis")
+            sat.pipeline._on_wakeup_sound_finished("Hey Jarvis")
 
         assert "with wake_word_phrase 'Hey Jarvis'" in caplog.text
 
@@ -598,17 +599,17 @@ class TestWakeWordPhraseSent:
         sat = make_satellite(tmp_path)
         sat.send_messages = MagicMock()
 
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("Internal - MWW - Hey Jarvis", 0, 0.9))
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("Internal - MWW - Hey Jarvis", 0, 0.9))
 
-        assert sat._wake_word_phrase == "Internal - MWW - Hey Jarvis"
+        assert sat.pipeline._wake_word_phrase == "Internal - MWW - Hey Jarvis"
 
     def test_phrase_of_the_model_is_used_without_a_detection(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat.send_messages = MagicMock()
 
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"))
 
-        assert sat._wake_word_phrase == "Hey Jarvis"
+        assert sat.pipeline._wake_word_phrase == "Hey Jarvis"
 
 
 class TestStartListening:
@@ -617,10 +618,10 @@ class TestStartListening:
         sat.state.wake_words = {"Internal - MWW - Hey Jarvis": MagicMock()}
         sat.state.active_wake_words = {"Internal - MWW - Hey Jarvis"}
 
-        sat.start_listening()
+        sat.pipeline.start_listening()
 
         sat.state.tts_player.play.assert_called_once()
-        assert sat._pipeline_active is True
+        assert sat.pipeline._pipeline_active is True
 
     def test_is_ignored_without_an_active_wake_word(self, tmp_path, caplog):
         sat = make_satellite(tmp_path)
@@ -628,19 +629,19 @@ class TestStartListening:
         sat.state.active_wake_words = set()
 
         with caplog.at_level("DEBUG"):
-            sat.start_listening()
+            sat.pipeline.start_listening()
 
         sat.state.tts_player.play.assert_not_called()
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
         assert "Ignoring start_listening - no wake word is active" in caplog.text
 
 
 class TestContinueConversation:
     def _follow_up_request(self, sat):
         sat.send_messages = MagicMock()
-        sat._continue_conversation = True
-        with patch("linux_voice_assistant.satellite.threading.Timer") as timer_cls:
-            sat._tts_finished()
+        sat.pipeline._continue_conversation = True
+        with patch("linux_voice_assistant.pipeline.standard.threading.Timer") as timer_cls:
+            sat.pipeline._tts_finished()
         _delay, callback = timer_cls.call_args.args
         callback()
         return sat.send_messages.call_args.args[0][0]
@@ -649,8 +650,8 @@ class TestContinueConversation:
         # HA picks the pipeline by wake word phrase; without it the follow-up
         # runs the first pipeline instead of the one the user woke up.
         sat = make_satellite(tmp_path)
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
-        sat._pipeline_active = False
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        sat.pipeline._pipeline_active = False
 
         request = self._follow_up_request(sat)
 
@@ -661,8 +662,8 @@ class TestContinueConversation:
 
     def test_follow_up_logs_phrase(self, tmp_path, caplog):
         sat = make_satellite(tmp_path)
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
-        sat._pipeline_active = False
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        sat.pipeline._pipeline_active = False
 
         with caplog.at_level("DEBUG"):
             self._follow_up_request(sat)
@@ -673,9 +674,9 @@ class TestContinueConversation:
         sat = make_satellite(tmp_path)
         sat.state.wake_words = {"Internal - MWW - Hey Jarvis": MagicMock()}
         sat.state.active_wake_words = {"Internal - MWW - Hey Jarvis"}
-        sat._wake_word_phrase = "Hey Jarvis"
-        sat.start_listening()
-        sat._pipeline_active = False
+        sat.pipeline._wake_word_phrase = "Hey Jarvis"
+        sat.pipeline.start_listening()
+        sat.pipeline._pipeline_active = False
 
         request = self._follow_up_request(sat)
 
@@ -690,18 +691,18 @@ class TestContinueConversation:
 class TestDuckUnduck:
     def test_duck_calls_music_player_duck(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.duck()
+        sat.pipeline.duck()
         sat.state.music_player.duck.assert_called_once_with(owner="conversation")
 
     def test_unduck_calls_music_player_unduck(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.unduck()
+        sat.pipeline.unduck()
         sat.state.music_player.unduck.assert_called_once_with(owner="conversation")
 
     def test_duck_passes_owner(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.duck(owner="timer")
-        sat.unduck(owner="timer")
+        sat.pipeline.duck(owner="timer")
+        sat.pipeline.unduck(owner="timer")
         sat.state.music_player.duck.assert_called_once_with(owner="timer")
         sat.state.music_player.unduck.assert_called_once_with(owner="timer")
 
@@ -718,7 +719,7 @@ class TestEmitMediaPlaying:
     def test_skipped_during_a_conversation(self, tmp_path, caplog):
         sat = make_satellite(tmp_path)
         sat._emit = MagicMock()
-        sat._pipeline_active = True
+        sat.pipeline._pipeline_active = True
         with caplog.at_level(logging.DEBUG, logger="linux_voice_assistant.satellite"):
             sat.emit_media_playing()
         sat._emit.assert_not_called()
@@ -743,7 +744,7 @@ class TestDuckOwnersInSatellite:
     def test_wakeup_while_ringing_hands_ducking_to_conversation(self, tmp_path):
         sat = make_satellite(tmp_path)
         _ring(sat)
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"))
 
         assert sat.state.music_player.mock_calls == [call.duck(owner="conversation"), call.unduck(owner="timer")]
 
@@ -752,14 +753,14 @@ class TestDuckOwnersInSatellite:
         sat.state.wake_words = {"okay_nabu": MagicMock()}
         sat.state.active_wake_words = {"okay_nabu"}
         _ring(sat)
-        sat.start_listening()
+        sat.pipeline.start_listening()
 
         assert sat.state.music_player.mock_calls == [call.duck(owner="conversation"), call.unduck(owner="timer")]
 
     def test_wakeup_without_ringing_timer_does_not_unduck_timer(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat.state.music_player.reset_mock()
-        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Hey Jarvis"))
 
         assert sat.state.music_player.mock_calls == [call.duck(owner="conversation")]
 
@@ -768,7 +769,7 @@ class TestDuckOwnersInSatellite:
         sat.state.wake_words = {"okay_nabu": MagicMock()}
         sat.state.active_wake_words = {"okay_nabu"}
         sat.state.music_player.reset_mock()
-        sat.start_listening()
+        sat.pipeline.start_listening()
 
         assert sat.state.music_player.mock_calls == [call.duck(owner="conversation")]
 
@@ -783,20 +784,20 @@ class TestDuckOwnersInSatellite:
         sat.state.tts_player.play.call_args.kwargs["done_callback"]()
 
         assert call.unduck(owner="announce") in sat.state.music_player.mock_calls
-        assert sat._announce_ducking is False
+        assert sat.pipeline._announce_ducking is False
 
     def test_announcement_with_start_conversation_hands_over_without_gap(self, tmp_path):
         sat = make_satellite(tmp_path)
         list(sat.handle_message(VoiceAssistantAnnounceRequest(media_id="http://x/a.mp3", start_conversation=True)))
         sat.state.music_player.reset_mock()
-        with patch("linux_voice_assistant.satellite.threading.Timer"):
+        with patch("linux_voice_assistant.pipeline.standard.threading.Timer"):
             sat.state.tts_player.play.call_args.kwargs["done_callback"]()
 
         assert sat.state.music_player.mock_calls == [call.duck(owner="conversation"), call.unduck(owner="announce")]
 
     def test_tts_finished_without_announcement_does_not_touch_announce_owner(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_finished()
+        sat.pipeline._tts_finished()
         assert call.unduck(owner="announce") not in sat.state.music_player.mock_calls
 
     def test_last_client_lost_releases_every_owner(self, tmp_path):
@@ -816,7 +817,7 @@ class TestPipelineEndedSound:
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_called_once()
         assert sat.state.tts_player.play.call_args.args[0] == sat.state.pipeline_ended_sound
         sat.state.music_player.unduck.assert_not_called()
@@ -825,22 +826,22 @@ class TestPipelineEndedSound:
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.call_args.kwargs["done_callback"]()
         sat.state.music_player.unduck.assert_called_once()
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
 
     def test_run_end_with_tts_does_not_play_sound(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat._tts_played = True
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline._tts_played = True
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_not_called()
 
     def test_tts_finished_callback_does_not_play_sound(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._tts_finished()
+        sat.pipeline._tts_finished()
         sat.state.tts_player.play.assert_not_called()
         sat.state.music_player.unduck.assert_called_once()
 
@@ -848,7 +849,7 @@ class TestPipelineEndedSound:
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path, {"pipeline_ended_sound": ""})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_not_called()
         sat.state.music_player.unduck.assert_called_once()
 
@@ -857,12 +858,12 @@ class TestPipelineEndedSound:
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "duplicate_wake_up_detected"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "duplicate_wake_up_detected"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_not_called()
         sat.state.music_player.unduck.assert_called_once()
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
 
     def test_duplicate_wake_up_is_logged_for_the_wake_metrics(self, tmp_path, caplog):
         # wake_metrics: the satellite that lost the wake word to another one says so in its log
@@ -872,18 +873,18 @@ class TestPipelineEndedSound:
 
         sat = make_satellite(tmp_path)
         with caplog.at_level(logging.INFO):
-            sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "duplicate_wake_up_detected"})
+            sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "duplicate_wake_up_detected"})
         assert "Wake word taken by another satellite" in caplog.text
 
     def test_sound_plays_again_after_a_duplicate_wake_up(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "duplicate_wake_up_detected"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "duplicate_wake_up_detected"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_called_once()
         assert sat.state.tts_player.play.call_args.args[0] == sat.state.pipeline_ended_sound
 
@@ -893,39 +894,39 @@ class TestPipelineEndedSound:
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat._emit = MagicMock()
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START, {})
-        assert sat._vad_started is True
-        sat._emit.assert_called_once_with(LVAEvent.SPEECH_DETECTED)
+        sat.pipeline._emit = MagicMock()
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START, {})
+        assert sat.pipeline._vad_started is True
+        sat.pipeline._emit.assert_called_once_with(LVAEvent.SPEECH_DETECTED)
 
     def test_speech_detected_by_home_assistant_is_emitted(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat._emit = MagicMock()
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START, {})
-        sat._emit.assert_called_once_with(LVAEvent.SPEECH_DETECTED)
+        sat.pipeline._emit = MagicMock()
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START, {})
+        sat.pipeline._emit.assert_called_once_with(LVAEvent.SPEECH_DETECTED)
 
     def test_run_ending_after_stt_does_not_play_sound(self, tmp_path):
         # HA ends the run after speech recognition when an automation handles the answer (ask_question).
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": " Musik"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": " Musik"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_not_called()
         sat.state.music_player.unduck.assert_called_once()
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
 
     def test_run_with_intent_but_no_reply_plays_sound(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "turn on the light"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "turn on the light"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_called_once()
         assert sat.state.tts_player.play.call_args.args[0] == sat.state.pipeline_ended_sound
 
@@ -933,12 +934,12 @@ class TestPipelineEndedSound:
         from aioesphomeapi import VoiceAssistantEventType
 
         sat = make_satellite(tmp_path)
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "Musik"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized"})
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_STT_END, {"text": "Musik"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized"})
+        sat.pipeline.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
         sat.state.tts_player.play.assert_called_once()
 
 
@@ -972,15 +973,15 @@ class TestConnectionLost:
 
     def test_connection_lost_stops_streaming(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._is_streaming_audio = True
+        sat.pipeline._is_streaming_audio = True
         sat.connection_lost(None)
-        assert sat._is_streaming_audio is False
+        assert sat.pipeline._is_streaming_audio is False
 
     def test_connection_lost_clears_pipeline_active(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat._pipeline_active = True
+        sat.pipeline._pipeline_active = True
         sat.connection_lost(None)
-        assert sat._pipeline_active is False
+        assert sat.pipeline._pipeline_active is False
 
     def test_connection_lost_stops_music_player(self, tmp_path):
         sat = make_satellite(tmp_path)
@@ -1004,14 +1005,14 @@ class TestAnnouncementDuringRing:
     def test_stop_word_stays_active_after_an_announcement_during_the_ring(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat.state.stop_word_requests.request("timer", lambda: None)
-        sat.state.stop_word_requests.request("speech", sat.stop_listening)
-        sat._tts_finished()
+        sat.state.stop_word_requests.request("speech", sat.pipeline.stop_listening)
+        sat.pipeline._tts_finished()
         assert sat.state.stop_word_requests.active
 
     def test_stop_word_ends_with_the_reply_without_a_ring(self, tmp_path):
         sat = make_satellite(tmp_path)
-        sat.state.stop_word_requests.request("speech", sat.stop_listening)
-        sat._tts_finished()
+        sat.state.stop_word_requests.request("speech", sat.pipeline.stop_listening)
+        sat.pipeline._tts_finished()
         assert not sat.state.stop_word_requests.active
 
 
@@ -1043,16 +1044,16 @@ class TestFollowUpWakeWord:
         sat = make_satellite(tmp_path)
         sat.state.follow_up_wake_word_entity.value = "Alexa"
         self._announce(sat)
-        assert sat._wake_word_phrase == "Alexa"
+        assert sat.pipeline._wake_word_phrase == "Alexa"
         assert sat.state.follow_up_wake_word_entity.value == ""
         self._announce(sat)
-        assert sat._wake_word_phrase == ""
+        assert sat.pipeline._wake_word_phrase == ""
 
     def test_plain_announcement_leaves_the_phrase_alone(self, tmp_path):
         sat = make_satellite(tmp_path)
         sat.state.follow_up_wake_word_entity.value = "Alexa"
         self._announce(sat, start_conversation=False)
-        assert sat._wake_word_phrase == ""
+        assert sat.pipeline._wake_word_phrase == ""
         assert sat.state.follow_up_wake_word_entity.value == "Alexa"
 
 
@@ -1211,16 +1212,16 @@ class TestWakeupWithoutNetwork:
         # 2026-11-23 22:55:47: the hallway satellite woke during a Wi-Fi reconnect; its messages reached HA 4 s later, past HA's
         # duplicate window, so a second conversation ran next to the living room's (radio started in two rooms).
         sat = make_satellite(tmp_path, state_overrides={"link_up": lambda: False})
-        sat.wakeup(MagicMock(wake_word="Alexa"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Alexa"))
 
-        assert not sat._pipeline_active
+        assert not sat.pipeline._pipeline_active
         sat.state.tts_player.play.assert_not_called()
 
     def test_link_up_wakes(self, tmp_path):
         sat = make_satellite(tmp_path, state_overrides={"link_up": lambda: True})
-        sat.wakeup(MagicMock(wake_word="Alexa"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Alexa"))
 
-        assert sat._pipeline_active
+        assert sat.pipeline._pipeline_active
         sat.state.tts_player.play.assert_called_once()
 
 
@@ -1238,35 +1239,35 @@ class TestWakeupWithoutInternet:
 
     def test_no_internet_plays_the_sound_and_starts_nothing(self, tmp_path):
         sat = self._sat(tmp_path)
-        sat.wakeup(MagicMock(wake_word="Alexa"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Alexa"))
 
         sat.state.tts_player.play.assert_called_once()
         assert sat.state.tts_player.play.call_args.args[0] == "/sounds/no_internet.flac"
         sat._writelines.assert_not_called()  # no VoiceAssistantRequest to HA
-        assert sat._pipeline_active  # the sound itself must not wake the satellite
+        assert sat.pipeline._pipeline_active  # the sound itself must not wake the satellite
 
         sat.state.tts_player.play.call_args.kwargs["done_callback"]()
-        assert not sat._pipeline_active
+        assert not sat.pipeline._pipeline_active
 
     def test_no_link_plays_the_sound_too(self, tmp_path):
         sat = self._sat(tmp_path, internet_up=lambda: True, link_up=lambda: False)
-        sat.wakeup(MagicMock(wake_word="Alexa"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Alexa"))
 
         assert sat.state.tts_player.play.call_args.args[0] == "/sounds/no_internet.flac"
         sat._writelines.assert_not_called()
 
     def test_empty_sound_is_silent_and_starts_nothing(self, tmp_path):
         sat = self._sat(tmp_path, no_internet_sound="")
-        sat.wakeup(MagicMock(wake_word="Alexa"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Alexa"))
 
         sat.state.tts_player.play.assert_not_called()
-        assert not sat._pipeline_active
+        assert not sat.pipeline._pipeline_active
 
     def test_internet_up_wakes_with_the_wake_sound(self, tmp_path):
         sat = self._sat(tmp_path, internet_up=lambda: True)
-        sat.wakeup(MagicMock(wake_word="Alexa"))
+        sat.pipeline.wakeup(MagicMock(wake_word="Alexa"))
 
-        assert sat._pipeline_active
+        assert sat.pipeline._pipeline_active
         assert sat.state.tts_player.play.call_args.args[0] == "/sounds/wake.flac"
 
 
@@ -1274,11 +1275,30 @@ class TestPipelineActiveProperty:
     def test_reflects_internal_flag(self, tmp_path):
         satellite = make_satellite(tmp_path)
 
-        satellite._pipeline_active = False
-        assert satellite.pipeline_active is False
+        satellite.pipeline._pipeline_active = False
+        assert satellite.pipeline.active is False
 
-        satellite._pipeline_active = True
-        assert satellite.pipeline_active is True
+        satellite.pipeline._pipeline_active = True
+        assert satellite.pipeline.active is True
+
+
+class TestPipelineDelegation:
+    def test_satellite_runs_the_standard_pipeline(self, tmp_path):
+        from linux_voice_assistant.pipeline import StandardPipeline
+
+        sat = make_satellite(tmp_path)
+        assert isinstance(sat.pipeline, StandardPipeline)
+
+    def test_announcement_goes_to_the_pipeline(self, tmp_path):
+        from aioesphomeapi.api_pb2 import VoiceAssistantAnnounceRequest  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
+
+        sat = make_satellite(tmp_path)
+        sat.pipeline = MagicMock()
+        request = VoiceAssistantAnnounceRequest(media_id="http://tts")
+
+        list(sat.handle_message(request))
+
+        sat.pipeline.announce.assert_called_once_with(request)
 
 
 class TestDuckStreamLevel:

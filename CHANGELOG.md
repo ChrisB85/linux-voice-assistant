@@ -1,3 +1,92 @@
+<a id="v2.2.0"></a>
+# [v2.2.0](https://github.com/OHF-Voice/linux-voice-assistant/releases/tag/v2.2.0) - 2026-12-09
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Breaking Changes 🛠
+* Bind the peripheral API to 127.0.0.1 by default by [@florian-asche](https://github.com/florian-asche) in [#717](https://github.com/OHF-Voice/linux-voice-assistant/pull/717)
+* Start and stop the voice pipeline from a peripheral like the wake word and the pipeline end by [@florian-asche](https://github.com/florian-asche) in [#729](https://github.com/OHF-Voice/linux-voice-assistant/pull/729)
+### Exciting New Features 🎉
+* 2nd-Wake-Word Verification: Send the audio before a wake word so Home Assistant can verify it by [@omaramin-2000](https://github.com/omaramin-2000) in [#549](https://github.com/OHF-Voice/linux-voice-assistant/pull/549)
+* Track the peripheral status in the peripheral API version 2 by [@florian-asche](https://github.com/florian-asche) in [#724](https://github.com/OHF-Voice/linux-voice-assistant/pull/724)
+* Derive the version from the Git tags with setuptools-scm by [@florian-asche](https://github.com/florian-asche) in [#725](https://github.com/OHF-Voice/linux-voice-assistant/pull/725)
+* Expose the Timer ringing switch in Home Assistant by [@omaramin-2000](https://github.com/omaramin-2000) in [#713](https://github.com/OHF-Voice/linux-voice-assistant/pull/713)
+### Other Changes
+* Let the Sendspin status loop decide whether the player is connected by [@florian-asche](https://github.com/florian-asche) in [#718](https://github.com/OHF-Voice/linux-voice-assistant/pull/718)
+* Fix the changelog workflow failing on root-owned git files by [@florian-asche](https://github.com/florian-asche) in [#708](https://github.com/OHF-Voice/linux-voice-assistant/pull/708)
+* Accept wrapped checkbox lines in the PR type check by [@Jane0899](https://github.com/Jane0899) in [#710](https://github.com/OHF-Voice/linux-voice-assistant/pull/710)
+* Bump aioesphomeapi from 46.31.0 to 46.33.0 by [@dependabot](https://github.com/dependabot)[bot] in [#711](https://github.com/OHF-Voice/linux-voice-assistant/pull/711)
+* Raise the end-to-end job timeout to 40 minutes by [@florian-asche](https://github.com/florian-asche) in [#714](https://github.com/OHF-Voice/linux-voice-assistant/pull/714)
+* Warn when the peripheral API binds to a non-loopback address by [@sappafrancesco](https://github.com/sappafrancesco) in [#420](https://github.com/OHF-Voice/linux-voice-assistant/pull/420)
+* Read the mpv output device list with a time limit and debug logs by [@florian-asche](https://github.com/florian-asche) in [#719](https://github.com/OHF-Voice/linux-voice-assistant/pull/719)
+* Keep the satellite slot when a secondary connection drops by [@luca180a](https://github.com/luca180a) in [#427](https://github.com/OHF-Voice/linux-voice-assistant/pull/427)
+* Bump websockets from 12 to 17.4 by [@dependabot](https://github.com/dependabot)[bot] in [#535](https://github.com/OHF-Voice/linux-voice-assistant/pull/535)
+* Replace the peripheral startup wait with a status handshake by [@florian-asche](https://github.com/florian-asche) in [#720](https://github.com/OHF-Voice/linux-voice-assistant/pull/720)
+* Report the peripheral status in the example peripherals and the web console by [@florian-asche](https://github.com/florian-asche) in [#721](https://github.com/OHF-Voice/linux-voice-assistant/pull/721)
+* Prefix the VS Code task labels with LVA by [@florian-asche](https://github.com/florian-asche) in [#728](https://github.com/OHF-Voice/linux-voice-assistant/pull/728)
+* Move the voice pipeline out of the satellite into its own package by [@florian-asche](https://github.com/florian-asche) in [#730](https://github.com/OHF-Voice/linux-voice-assistant/pull/730)
+* Note the Voice Support bug of Home Assistant stable in the README by [@florian-asche](https://github.com/florian-asche) in [#706](https://github.com/OHF-Voice/linux-voice-assistant/pull/706)
+* Rename files inside the wake word folder by [@omaramin-2000](https://github.com/omaramin-2000) in [#731](https://github.com/OHF-Voice/linux-voice-assistant/pull/731)
+* Add an overview picture to the README by [@florian-asche](https://github.com/florian-asche) in [#740](https://github.com/OHF-Voice/linux-voice-assistant/pull/740)
+* Use a lowercase image name in the release workflow by [@florian-asche](https://github.com/florian-asche) in [#741](https://github.com/OHF-Voice/linux-voice-assistant/pull/741)
+
+## New Contributors
+* [@Jane0899](https://github.com/Jane0899) made their first contribution in [#710](https://github.com/OHF-Voice/linux-voice-assistant/pull/710)
+* [@sappafrancesco](https://github.com/sappafrancesco) made their first contribution in [#420](https://github.com/OHF-Voice/linux-voice-assistant/pull/420)
+* [@luca180a](https://github.com/luca180a) made their first contribution in [#427](https://github.com/OHF-Voice/linux-voice-assistant/pull/427)
+
+**Full Changelog**: https://github.com/OHF-Voice/linux-voice-assistant/compare/v2.1.1...v2.2.0
+
+
+## Breaking change migration
+
+#### [#729](https://github.com/OHF-Voice/linux-voice-assistant/issues/729) Start and stop the voice pipeline from a peripheral like the wake word and the pipeline end
+
+The option `--start-listening-sound` (environment variable `START_LISTENING_SOUND`) is removed. LVA still starts with it, but ignores it and logs a warning. A conversation started by a peripheral button now plays the wake sound, like a wake word. To change that sound, set `--wakeup-sound` (`WAKEUP_SOUND`); it applies to the wake word and the button alike. You can remove `START_LISTENING_SOUND` from your `.env` or systemd unit.
+
+All migration notes: [breaking_change.md](https://github.com/OHF-Voice/linux-voice-assistant/blob/v2.2.0/breaking_change.md)
+
+
+[Changes][v2.2.0]
+
+
+<a id="v2.1.1"></a>
+# [v2.1.1](https://github.com/OHF-Voice/linux-voice-assistant/releases/tag/v2.1.1) - 2026-12-07
+
+<!-- Release notes generated using configuration in .github/release.yml at v2.1.1 -->
+
+## What's Changed
+### Other Changes
+* Move the note about the ESPHome actions option to the feature docs by [@florian-asche](https://github.com/florian-asche) in [#703](https://github.com/OHF-Voice/linux-voice-assistant/pull/703)
+* Ring timers on their own alarm player by [@omaramin-2000](https://github.com/omaramin-2000) in [#693](https://github.com/OHF-Voice/linux-voice-assistant/pull/693)
+* Remove the thinking sound from the stop word cases in behavior.md by [@florian-asche](https://github.com/florian-asche) in [#704](https://github.com/OHF-Voice/linux-voice-assistant/pull/704)
+* Move wake word modules into a wake_word folder by [@omaramin-2000](https://github.com/omaramin-2000) in [#689](https://github.com/OHF-Voice/linux-voice-assistant/pull/689)
+* Run the PR workflows without pull_request_target by [@florian-asche](https://github.com/florian-asche) in [#705](https://github.com/OHF-Voice/linux-voice-assistant/pull/705)
+* Add end-to-end tests for untested behavior and peripheral API v2 by [@florian-asche](https://github.com/florian-asche) in [#688](https://github.com/OHF-Voice/linux-voice-assistant/pull/688)
+
+
+**Full Changelog**: https://github.com/OHF-Voice/linux-voice-assistant/compare/v2.1.0...v2.1.1
+
+
+## Breaking change migration
+
+#### [#717](https://github.com/OHF-Voice/linux-voice-assistant/issues/717) Bind the peripheral API to 127.0.0.1 by default
+
+The peripheral API now only accepts connections from the same machine by default. If a peripheral (or the peripheral web console) connects to LVA from another device, or from a container with its own Docker network instead of `network_mode: host`, start LVA with `--peripheral-host 0.0.0.0` (Docker: `PERIPHERAL_HOST="0.0.0.0"` in `.env`). The API has no authentication, so only do this in a trusted network.
+
+#### [#690](https://github.com/OHF-Voice/linux-voice-assistant/issues/690) Look for the Sendspin control socket in /run/sendspin-cli/socket
+
+LVA now looks for the control socket of a Sendspin player in `/run/sendspin-cli/socket`. A player that creates its socket in `/run/sendspin-cli` is not found any more: update the player, or set `SENDSPIN_CONTROL_DIR="/run/sendspin-cli"`. If you use the Local Audio Compose project from `docs/docker/local-audio/`, start again from its new `.env.example`: `LOCAL_AUDIO_CONTROL_DIR` is now `LOCAL_AUDIO_SOCKET_DIR`, and `LOCAL_AUDIO_USER_ID`/`LOCAL_AUDIO_USER_GROUP` are now `SENDSPIN_USER_ID`/`SENDSPIN_USER_GROUP`.
+
+The same project: the data volume of the player is renamed from `data` to `local-audio-data`. The player starts with an empty volume, so it gets a new identity and shows up in Music Assistant as a new player: set up its settings and groups again. The old volume stays on the disk and is not used any more.
+
+All migration notes: [breaking_change.md](https://github.com/OHF-Voice/linux-voice-assistant/blob/v2.1.1/breaking_change.md)
+
+
+[Changes][v2.1.1]
+
+
 <a id="v2.1.0"></a>
 # [v2.1.0](https://github.com/OHF-Voice/linux-voice-assistant/releases/tag/v2.1.0) - 2026-12-05
 
@@ -627,6 +716,8 @@ Initial release
 [Changes][v1.0.0]
 
 
+[v2.2.0]: https://github.com/OHF-Voice/linux-voice-assistant/compare/v2.1.1...v2.2.0
+[v2.1.1]: https://github.com/OHF-Voice/linux-voice-assistant/compare/v2.1.0...v2.1.1
 [v2.1.0]: https://github.com/OHF-Voice/linux-voice-assistant/compare/v2.0.0...v2.1.0
 [v2.0.0]: https://github.com/OHF-Voice/linux-voice-assistant/compare/v1.1.18...v2.0.0
 [v1.1.18]: https://github.com/OHF-Voice/linux-voice-assistant/compare/v1.1.17...v1.1.18
