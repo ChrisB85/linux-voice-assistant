@@ -379,3 +379,32 @@ def test_without_a_probe_peer_claims_make_no_weak_claim():
     r.peer(-40)
     r.end()
     assert r.sent == []
+
+
+def test_an_own_detection_during_an_open_weak_claim_makes_it_a_detection():
+    # 2026-12-12 21:30:57 kitchen: the hallway detected "Alexa" (-32 after its offset); the kitchen's model was still rising (0.692) when
+    # the probe asked it, so the kitchen claimed weakly at -30; 40 ms later its model detected the word (0.963), but the open weak claim
+    # swallowed the detection and the hallway kept the word on the 3 dB margin. The detection must go out and decide as a detection.
+    kitchen = WeakRig(name="kitchen", probe_scores=[-30])
+    kitchen.peer(-32)
+    kitchen.now += 0.04
+    kitchen.claim(-30)
+    assert [(m["score"], bool(m.get("weak"))) for m, _ in kitchen.sent] == [(-30.0, True), (-30.0, False)]
+    kitchen.end()
+    assert kitchen.won == 1 and kitchen.weak_won == 0
+    hallway = Rig(name="mirror")
+    hallway.a.weak_margin_db = 3.0
+    hallway.claim(-32)
+    for m, _ in kitchen.sent:
+        hallway.a.received(json.dumps(m).encode(), PEER[0])
+    hallway.end()
+    assert hallway.won == 0
+
+
+def test_a_weak_claim_after_an_own_detection_changes_nothing():
+    r = WeakRig(probe_scores=[-20])
+    r.claim(-30)
+    r.a.claim("Alexa", -20, r._weak_win, weak=True)
+    assert len(r.sent) == 1 and not r.sent[0][0].get("weak")
+    r.end()
+    assert r.won == 1 and r.weak_won == 0

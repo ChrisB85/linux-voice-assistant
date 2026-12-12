@@ -13,7 +13,8 @@ A nearer satellite whose model stayed just under its threshold used to lose the 
 the living room heard "Alexa" 7 dB louder at 0.823 under its 0.85, the hallway took it). With `weak_probe` set, a peer's detection
 asks this satellite's model about the same word until `weak_latest_s` after the claim arrived; a peak the probe accepts goes out as a
 weak claim. A weak claim beats a detection only by `weak_margin_db` or more, never starts without a detection in its window, and
-competes with other weak claims by score as detections do.
+competes with other weak claims by score as detections do. An own detection while the own weak claim of the word is open goes out
+and decides as a detection: the probe may catch the model still rising (2026-12-12: 0.692, the detection 40 ms later at 0.963).
 """
 
 import json
@@ -94,8 +95,9 @@ class Arbiter:
         self._schedule = schedule or _timer
         self._claims: Deque[Claim] = deque(maxlen=_MAX_CLAIMS)
         self._lock = threading.Lock()
-        # Words whose window is still open: further detections of the same utterance must not claim again (v2 has no refractory by default)
-        self._open: set = set()
+        # Words whose window is still open -> the own claim and its on_win: further detections of the same utterance must not claim again
+        # (v2 has no refractory by default), except a detection over an open weak claim, which replaces it
+        self._open: Dict[str, Tuple[Claim, Callable[[], None]]] = {}
         self._own: Deque[Claim] = deque(maxlen=_MAX_CLAIMS)
         self._reported: Dict[str, float] = {}  # word -> time of the last peer claim passed to on_peer_only
         self.on_peer_only: Optional[Callable[[Claim], None]] = None  # set by the caller that logs near misses
@@ -178,15 +180,17 @@ class Arbiter:
         if (score is None or not self.peers) and not weak:
             on_win()
             return
-        with self._lock:
-            if word in self._open:
-                return
-            self._open.add(word)
         if score is None:
             return
-        own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12], weak)
         with self._lock:
+            open_claim = self._open.get(word)
+            if open_claim is not None and (weak or not open_claim[0].weak):
+                return
+            own = Claim(self.name, word, score + self.offset_db, self._clock(), uuid.uuid4().hex[:12], weak)
             self._own.append(own)
+            self._open[word] = (own, on_win)
+        if open_claim is not None:
+            _LOGGER.info("Arbitration: detection of %s score=%.1f replaces the weak claim score=%.1f", word, own.score, open_claim[0].score)
         message = {"name": own.name, "word": own.word, "score": own.score, "id": own.id}
         if weak:
             message["weak"] = True
@@ -194,7 +198,8 @@ class Arbiter:
         self._send_to_peers(packet)
         for n in range(1, self.repeats):
             self._schedule(n * self.repeat_interval_s, lambda: self._send_to_peers(packet))
-        self._schedule(self.window_s, lambda: self._decide(own, on_win))
+        if open_claim is None:
+            self._schedule(self.window_s, lambda: self._decide(word))
 
     def _send_to_peers(self, packet: bytes) -> None:
         for peer in self.peers:
@@ -204,9 +209,12 @@ class Arbiter:
             except OSError as err:
                 _LOGGER.debug("Arbitration: could not reach %s: %s", peer, err)
 
-    def _decide(self, own: Claim, on_win: Callable[[], None]) -> None:
+    def _decide(self, word: str) -> None:
         with self._lock:
-            self._open.discard(own.word)
+            open_claim = self._open.pop(word, None)
+            if open_claim is None:
+                return
+            own, on_win = open_claim
             rivals = [c for c in self._claims if c.word == own.word and abs(c.t - own.t) <= self.window_s]
         kind = " (weak)" if own.weak else ""
         if own.weak and not any(not c.weak for c in rivals):
