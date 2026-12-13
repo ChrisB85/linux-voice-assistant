@@ -15,7 +15,12 @@ asks this satellite's model about the same word until `weak_latest_s` after the 
 weak claim. A weak claim beats a detection only by `weak_margin_db` or more, never starts without a detection in its window, and
 competes with other weak claims by score as detections do. An own detection while the own weak claim of the word is open goes out
 and decides as a detection: the probe may catch the model still rising (2026-12-12: 0.692, the detection 40 ms later at 0.963).
+One offset per satellite cannot fit every pair: on 2026-12-13 the hallway's microphone heard the right of the living room 7-16 dB
+louder than the room's own, the hallway itself 22-33 dB louder, while its offset had to stay for the pair with the bedroom.
+`pair_offsets` {(a, b): dB} adds dB to a's score only when a competes with b; every satellite gets the same table, so both sides agree.
 """
+
+import dataclasses
 
 import json
 import logging
@@ -53,6 +58,18 @@ def parse_peers(text: str, default_port: int) -> List[Tuple[str, int]]:
     return peers
 
 
+def parse_pair_offsets(text: str) -> Dict[Tuple[str, str], float]:
+    """"a/b=dB,c/d=dB" into {(a, b): dB}: a's score against b gets dB more."""
+    pairs = {}
+    for item in (p.strip() for p in text.split(",")):
+        if not item:
+            continue
+        names, _, db = item.partition("=")
+        a, _, b = names.partition("/")
+        pairs[(a.strip(), b.strip())] = float(db)
+    return pairs
+
+
 def beats(a: Claim, b: Claim, weak_margin_db: float = 0.0) -> bool:
     """Whether claim `a` wins over `b`: the higher score; the same score goes to the name first in order, so every satellite agrees.
     A weak claim against a detection needs `weak_margin_db` more, and a detection keeps the word against a weak claim short of it."""
@@ -79,6 +96,7 @@ class Arbiter:
         repeat_interval_s: float = 0.0,
         weak_margin_db: float = 0.0,
         weak_latest_s: float = 0.0,
+        pair_offsets: Optional[Dict[Tuple[str, str], float]] = None,
     ) -> None:
         self.name = name
         self.peers = peers
@@ -88,6 +106,7 @@ class Arbiter:
         self.repeat_interval_s = repeat_interval_s
         self.weak_margin_db = weak_margin_db
         self.weak_latest_s = weak_latest_s
+        self.pair_offsets = pair_offsets or {}
         # set by the caller with a wake word model: peer's detection -> (score, on_win) when the own model peaked under its threshold
         self.weak_probe: Optional[Callable[[Claim], Optional[Tuple[float, Callable[[], None]]]]] = None
         self._clock = clock
@@ -220,7 +239,8 @@ class Arbiter:
         if own.weak and not any(not c.weak for c in rivals):
             _LOGGER.info("Arbitration: weak claim of %s score=%.1f found no detection", own.word, own.score)
             return
-        winner = next((c for c in sorted(rivals, key=lambda c: (-c.score, c.name)) if beats(c, own, self.weak_margin_db)), None)
+        pairs = [(self._against(c, own), self._against(own, c)) for c in rivals]
+        winner = next((c for c, me in sorted(pairs, key=lambda p: (-p[0].score, p[0].name)) if beats(c, me, self.weak_margin_db)), None)
         if winner is None:
             _LOGGER.info("Arbitration: won %s score=%.1f%s against %s", own.word, own.score, kind,
                          [(c.name, c.score) + (("weak",) if c.weak else ()) for c in rivals])
@@ -228,6 +248,12 @@ class Arbiter:
         else:
             _LOGGER.info("Arbitration: yielded %s score=%.1f%s to %s score=%.1f%s", own.word, own.score, kind, winner.name, winner.score,
                          " (weak)" if winner.weak else "")
+
+
+    def _against(self, claim: Claim, rival: Claim) -> Claim:
+        """`claim` with its score against `rival` (pair_offsets)."""
+        db = self.pair_offsets.get((claim.name, rival.name), 0.0)
+        return dataclasses.replace(claim, score=claim.score + db) if db else claim
 
 
 def _timer(delay: float, fn: Callable[[], None]) -> None:

@@ -57,7 +57,7 @@ from .util import (
 from .wake_word.detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
 from .wake_word.names import replace_hidden_wake_words
 from .wake_word.wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
-from .arbitration import Arbiter, parse_peers
+from .arbitration import Arbiter, parse_pair_offsets, parse_peers
 from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, NEAR_MISS_LOOKBACK_S, LevelHistory, SoloMisses, WakePeaks, WakeTrace, format_metrics, format_near_miss, SCORES
 from .webrtc import WebRTCProcessor
 from .zeroconf import start_discovery
@@ -561,6 +561,12 @@ async def main() -> None:
         help="How long after a peer's claim arrives this satellite may still claim the word weakly; later, the claim can reach the peer after its window",
     )
     parser.add_argument(
+        "--arbitration-pair-offsets",
+        default="",
+        help="Offsets of satellite pairs, \"a/b=dB\" comma-separated: a's score gets dB more only against b, for a microphone that hears "
+        "one neighbouring room too well; give every satellite the same list (empty = none)",
+    )
+    parser.add_argument(
         "--arbitration-offset-db",
         type=float,
         default=0.0,
@@ -909,7 +915,8 @@ async def main() -> None:
         arbitration_weak_floor=args.arbitration_weak_floor,
         arbiter=(Arbiter(friendly_name, parse_peers(args.arbitration_peers, args.arbitration_port), args.arbitration_window_ms / 1000, args.arbitration_offset_db,
                          repeats=args.arbitration_repeats, repeat_interval_s=args.arbitration_repeat_ms / 1000,
-                         weak_margin_db=args.arbitration_weak_margin_db, weak_latest_s=args.arbitration_weak_latest_ms / 1000)
+                         weak_margin_db=args.arbitration_weak_margin_db, weak_latest_s=args.arbitration_weak_latest_ms / 1000,
+                         pair_offsets=parse_pair_offsets(args.arbitration_pair_offsets))
                  if args.arbitration_peers else None),
     )
 

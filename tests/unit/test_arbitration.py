@@ -3,7 +3,7 @@
 import json
 import time
 
-from linux_voice_assistant.arbitration import Arbiter, parse_peers
+from linux_voice_assistant.arbitration import Arbiter, parse_pair_offsets, parse_peers
 
 PEER = ("10.0.0.2", 6056)
 
@@ -11,13 +11,14 @@ PEER = ("10.0.0.2", 6056)
 class Rig:
     """An arbiter with a hand-driven clock; the window's end runs when the test calls `end()`."""
 
-    def __init__(self, name="room", offset_db=0.0, peers=(PEER,), repeats=1):
+    def __init__(self, name="room", offset_db=0.0, peers=(PEER,), repeats=1, pair_offsets=None):
         self.now = 100.0
         self.sent = []
         self.pending = []
         self.won = 0
         self.a = Arbiter(name, list(peers), 0.15, offset_db, clock=lambda: self.now, send=lambda d, p: self.sent.append((json.loads(d), p)),
-                         schedule=lambda delay, fn: self.pending.append(fn), repeats=repeats, repeat_interval_s=0.04)
+                         schedule=lambda delay, fn: self.pending.append(fn), repeats=repeats, repeat_interval_s=0.04,
+                         pair_offsets=pair_offsets or {})
 
     def peer(self, score, word="Alexa", name="mirror", address=PEER[0], claim_id=None):
         msg = {"name": name, "word": word, "score": score}
@@ -408,3 +409,45 @@ def test_a_weak_claim_after_an_own_detection_changes_nothing():
     assert len(r.sent) == 1 and not r.sent[0][0].get("weak")
     r.end()
     assert r.won == 1 and r.weak_won == 0
+
+
+# 2026-12-13: from the right of the living room the hallway's C925e heard "Alexa" 7-16 dB louder than the room's microphone, from the
+# hallway 22-33 dB; the hallway's -11 offset kept its pair with the bedroom right, so only the pair hallway/room gets -8 more.
+PAIRS = {("mirror", "room"): -8.0}
+
+
+def test_a_pair_offset_counts_against_that_peer_only():
+    r = Rig(name="room", pair_offsets=PAIRS)
+    r.claim(-29)                                         # the room after its offset 0
+    r.peer(-27)                                          # the hallway after its -11: -35 against the room
+    r.end()
+    assert r.won == 1 and r.sent[0][0]["score"] == -29.0  # the score sent stays without the pair offset
+
+
+def test_a_pair_offset_counts_the_same_on_the_other_side():
+    r = Rig(name="mirror", offset_db=-11, pair_offsets=PAIRS)
+    r.claim(-16)                                         # -27 after the offset, -35 against the room
+    r.peer(-29, name="room")
+    r.end()
+    assert r.won == 0
+
+
+def test_a_pair_offset_keeps_a_clear_hallway_word():
+    r = Rig(name="mirror", offset_db=-11, pair_offsets=PAIRS)
+    r.claim(-13)                                         # place A: the hallway 22 dB louder than the room
+    r.peer(-35, name="room")
+    r.end()
+    assert r.won == 1
+
+
+def test_a_pair_offset_does_not_touch_other_pairs():
+    r = Rig(name="mirror", offset_db=-11, pair_offsets=PAIRS)
+    r.claim(-16)                                         # -27 against the bedroom, no pair entry
+    r.peer(-29, name="bedroom")
+    r.end()
+    assert r.won == 1
+
+
+def test_pair_offsets_are_parsed():
+    assert parse_pair_offsets("mirror/room=-8, kitchen/bedroom=+2.5") == {("mirror", "room"): -8.0, ("kitchen", "bedroom"): 2.5}
+    assert parse_pair_offsets("") == {}
