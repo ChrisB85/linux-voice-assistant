@@ -165,3 +165,67 @@ def test_near_miss_line_without_a_peer():
 
     line = format_near_miss("Alexa", 0.873, 0.92, None, None, 20, [-50, -33])
     assert line == "Wake near miss: word=Alexa prob=0.873 threshold=0.920 peer=- peer_score=- frame_ms=20 levels=-50,-33"
+
+
+def test_trace_line_lists_chunks_over_the_minimum_with_offsets_and_the_peak():
+    from linux_voice_assistant.wake_metrics import format_trace
+
+    chunks = [(9.0, 0.01, 0.85), (9.5, 0.30, 0.85), (10.25, 0.91, 0.85)]
+    line = format_trace("Alexa", "peer:mirror", 10.0, chunks, "/dev/shm/x.wav")
+    assert line == ("Wake trace: word=Alexa reason=peer:mirror peak=0.910@+250ms threshold=0.850 fed=3 span=-1000..+250ms "
+                    "probs=-500:0.30,+250:0.91 wav=/dev/shm/x.wav")
+
+
+def test_trace_line_without_scored_chunks():
+    from linux_voice_assistant.wake_metrics import format_trace
+
+    assert format_trace("Alexa", "own", 10.0, [], None) == "Wake trace: word=Alexa reason=own peak=- threshold=- fed=0 span=- probs=- wav=-"
+
+
+def _trace(tmp_path, keep=10):
+    from linux_voice_assistant.wake_metrics import WakePeaks, WakeTrace
+
+    scheduled, lines = [], []
+    peaks = WakePeaks(10.0)
+    trace = WakeTrace(3.0, str(tmp_path), keep, peaks, lines.append, wall=lambda: 1_800_000_000.0, clock=lambda: 100.0,
+                      schedule=lambda delay, fn: scheduled.append((delay, fn)))
+    return trace, peaks, scheduled, lines
+
+
+def test_trace_dumps_the_span_around_the_event_after_half_of_it(tmp_path):
+    import wave
+
+    trace, peaks, scheduled, lines = _trace(tmp_path)
+    for i in range(80):                                  # 5 s of 64 ms chunks ending at monotonic 100.0
+        t = 95.0 + (i + 1) * 0.064
+        trace.add(t, b"\x01\x00" * 1024)
+        peaks.add("Alexa", t, 0.9 if 98.5 < t < 98.6 else 0.0, 0.85)
+    trace.event("Alexa", 98.0, "peer:mirror")
+    assert len(scheduled) == 1 and abs(scheduled[0][0] - 1.6) < 1e-9
+    scheduled[0][1]()
+    line = lines[-1]
+    assert "peak=0.900@+" in line and "reason=peer:mirror" in line
+    wav_path = line.split("wav=")[1]
+    with wave.open(wav_path) as w:                       # [96.5, 99.5] = 3 s, 47 chunks of 1024 samples
+        assert w.getframerate() == 16000 and w.getnframes() == 47 * 1024
+    assert wav_path.endswith("-Alexa-peer_mirror.wav")
+
+
+def test_trace_of_the_same_word_covers_events_close_to_it(tmp_path):
+    trace, _, scheduled, _ = _trace(tmp_path)
+    trace.event("Alexa", 98.0, "own")
+    trace.event("Alexa", 98.3, "peer:mirror")            # the same word reported twice: one trace
+    trace.event("Okay Nabu", 98.3, "own")
+    trace.event("Alexa", 100.0, "own")                   # said again later
+    assert len(scheduled) == 3
+
+
+def test_trace_keeps_the_newest_recordings(tmp_path):
+    trace, _, scheduled, _ = _trace(tmp_path, keep=2)
+    trace.add(99.0, b"\x00\x00" * 16)
+    for name in ("20000101-000000.000-a.wav", "20000101-000001.000-b.wav"):
+        (tmp_path / name).write_bytes(b"")
+    trace.event("Alexa", 99.0, "own")
+    scheduled[0][1]()
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert len(names) == 2 and "20000101-000000.000-a.wav" not in names

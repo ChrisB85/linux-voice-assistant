@@ -58,7 +58,7 @@ from .wake_word.detection import ActiveWakeWord, apply_sensitivities, gate_wake_
 from .wake_word.names import replace_hidden_wake_words
 from .wake_word.wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
 from .arbitration import Arbiter, parse_peers
-from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, NEAR_MISS_LOOKBACK_S, LevelHistory, SoloMisses, WakePeaks, format_metrics, format_near_miss, SCORES
+from .wake_metrics import DEFAULT_NOISE_MS, DEFAULT_WORD_MS, NEAR_MISS_LOOKBACK_S, LevelHistory, SoloMisses, WakePeaks, WakeTrace, format_metrics, format_near_miss, SCORES
 from .webrtc import WebRTCProcessor
 from .zeroconf import start_discovery
 
@@ -513,6 +513,15 @@ async def main() -> None:
         "(how close the model came to a word said but not heard); 0 = off",
     )
     parser.add_argument(
+        "--wake-trace-seconds",
+        type=float,
+        default=0.0,
+        help="Diagnostic: around each wake word event (own detection, a peer's claim, a near miss) log the model's probability of every "
+        "chunk of this many seconds and record the model's input to --wake-trace-dir; 0 = off",
+    )
+    parser.add_argument("--wake-trace-dir", default="/dev/shm/lva-wake-trace", help="Directory of the --wake-trace-seconds recordings")
+    parser.add_argument("--wake-trace-keep", type=int, default=40, help="How many --wake-trace-seconds recordings to keep (newest)")
+    parser.add_argument(
         "--arbitration-peers",
         default="",
         help="Other satellites that hear the same wake words, host[:port] comma-separated: the one that heard the word best starts the conversation, not the first to report it; empty = off",
@@ -893,6 +902,9 @@ async def main() -> None:
         wake_metrics_seconds=args.wake_metrics_seconds,
         wake_metrics_frame_ms=args.wake_metrics_frame_ms,
         wake_near_miss_floor=args.wake_near_miss_floor,
+        wake_trace_seconds=args.wake_trace_seconds,
+        wake_trace_dir=args.wake_trace_dir,
+        wake_trace_keep=args.wake_trace_keep,
         arbitration_score=args.arbitration_score,
         arbitration_weak_floor=args.arbitration_weak_floor,
         arbiter=(Arbiter(friendly_name, parse_peers(args.arbitration_peers, args.arbitration_port), args.arbitration_window_ms / 1000, args.arbitration_offset_db,
@@ -1196,13 +1208,16 @@ def process_audio(
     peaks = None
     if levels is not None and state.wake_metrics_seconds > 0:
         solo = SoloMisses(state.wake_near_miss_floor, functools.partial(_log_solo_miss, state, levels)) if state.wake_near_miss_floor > 0 else None
-        peaks = WakePeaks(history_s, solo) if state.arbiter is not None or solo is not None else None
+        peaks = WakePeaks(max(history_s, state.wake_trace_seconds + 1), solo) if state.arbiter is not None or solo is not None or state.wake_trace_seconds > 0 else None
         if peaks is not None and state.arbiter is not None:
             state.arbiter.on_peer_only = functools.partial(_log_near_miss, state, levels, peaks)
     # a word a peer detected and this satellite's model scored just under its threshold: claim it weakly (arbitration.Arbiter)
     if levels is not None and state.arbiter is not None and state.arbitration_weak_floor > 0:
         peaks = peaks or WakePeaks(history_s)
         state.arbiter.weak_probe = functools.partial(_weak_probe, state, levels, peaks)
+    # diagnostic trace of the model's probability and input around each wake word event (--wake-trace-seconds)
+    if peaks is not None and state.wake_trace_seconds > 0:
+        state.wake_trace = WakeTrace(state.wake_trace_seconds, state.wake_trace_dir, state.wake_trace_keep, peaks, _LOGGER.info)
     stop_word_running = False
     wake_word_running = False
 
@@ -1243,6 +1258,9 @@ def process_audio(
                     audio_chunk = webrtc.process(audio_chunk)
                     if not audio_chunk:
                         continue
+
+                if state.wake_trace is not None:
+                    state.wake_trace.add(time.monotonic(), audio_chunk)
 
                 # A satellite still in its __init__ has no pipeline yet and is skipped
                 satellite = state.satellite if hasattr(state.satellite, "pipeline") else None
@@ -1346,6 +1364,8 @@ def process_audio(
 
 def _on_wake_word(state: ServerState, satellite, wake_word, detection: DetectionResult, levels: Optional[LevelHistory]) -> None:
     """Log the wake word's microphone levels, then wake now or let the arbitration between satellites decide."""
+    if state.wake_trace is not None:
+        state.wake_trace.event(wake_word.wake_word, time.monotonic(), "own")
     if levels is not None and state.wake_metrics_seconds > 0:
         _LOGGER.info(format_metrics(wake_word.wake_word, detection.score, state.wake_metrics_frame_ms, levels.levels()))
     if state.arbiter is not None and levels is not None:
@@ -1357,6 +1377,8 @@ def _on_wake_word(state: ServerState, satellite, wake_word, detection: Detection
 
 def _log_near_miss(state: ServerState, levels: LevelHistory, peaks: WakePeaks, peer) -> None:
     """A peer claimed a wake word this satellite did not detect: its own best probability around the claim and its levels up to it."""
+    if state.wake_trace is not None:
+        state.wake_trace.event(peer.word, peer.t, f"peer:{peer.name}")
     best = peaks.peak(peer.word, peer.t - NEAR_MISS_LOOKBACK_S, time.monotonic())
     prob, threshold = best if best is not None else (None, None)
     _LOGGER.info(format_near_miss(peer.word, prob, threshold, peer.name, peer.score, state.wake_metrics_frame_ms, _levels_until(state, levels, peer.t)))
@@ -1366,6 +1388,8 @@ def _log_solo_miss(state: ServerState, levels: LevelHistory, word: str, probabil
     """The model peaked over the floor but under the threshold on a word no peer claimed (a claimed one is logged by _log_near_miss)."""
     if state.arbiter is not None and state.arbiter.peer_claimed(word, t - NEAR_MISS_LOOKBACK_S, t + NEAR_MISS_LOOKBACK_S):
         return
+    if state.wake_trace is not None:
+        state.wake_trace.event(word, t, "solo")
     _LOGGER.info(format_near_miss(word, probability, threshold, None, None, state.wake_metrics_frame_ms, _levels_until(state, levels, t)))
 
 

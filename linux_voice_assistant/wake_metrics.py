@@ -6,7 +6,10 @@ This log is the measurement step before arbitration between satellites: each det
 compared offline across satellites. Off unless --wake-metrics-seconds is set.
 """
 
+import os
 import threading
+import time
+import wave
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
@@ -103,6 +106,11 @@ class WakePeaks:
         with self._lock:
             return self._sources.get(word)
 
+    def chunks(self, word: str, since: float, until: float) -> List[Tuple[float, float, float]]:
+        """(time, probability, threshold) of every chunk of `word` scored in [since, until], oldest first."""
+        with self._lock:
+            return [c for c in self._peaks.get(word, ()) if since <= c[0] <= until]
+
     def peak(self, word: str, since: float, until: float) -> Optional[Tuple[float, float]]:
         """(probability, threshold) of the best chunk of `word` scored in [since, until]; None when the model was not fed then (a
         pipeline ran, so detection was paused) or the word is not active."""
@@ -160,6 +168,101 @@ def format_near_miss(word: str, probability: Optional[float], threshold: Optiona
     score = f"{peer_score:.1f}" if peer_score is not None else "-"
     return (f"Wake near miss: word={word} prob={prob} threshold={thr} peer={peer or '-'} peer_score={score} frame_ms={frame_ms} "
             f"levels={','.join(str(v) for v in levels)}")
+
+
+TRACE_MIN_PROB = 0.05  # chunks under this probability are only counted in the trace line, not listed
+
+
+def format_trace(word: str, reason: str, t: float, chunks: List[Tuple[float, float, float]], wav: Optional[str]) -> str:
+    """One log line per traced wake word: the model's probability of every chunk around the event at monotonic time `t` (offsets in ms,
+    chunks under TRACE_MIN_PROB only counted), its peak and when it came, and the recording of the model's input."""
+    if chunks:
+        best_t, best, threshold = max(chunks, key=lambda c: c[1])
+        peak = f"{best:.3f}@{(best_t - t) * 1000:+.0f}ms threshold={threshold:.3f}"
+        span = f"{(chunks[0][0] - t) * 1000:+.0f}..{(chunks[-1][0] - t) * 1000:+.0f}ms"
+    else:
+        peak, span = "- threshold=-", "-"
+    probs = ",".join(f"{(c_t - t) * 1000:+.0f}:{prob:.2f}" for c_t, prob, _ in chunks if prob >= TRACE_MIN_PROB)
+    return (f"Wake trace: word={word} reason={reason} peak={peak} fed={len(chunks)} span={span} probs={probs or '-'} "
+            f"wav={wav or '-'}")
+
+
+class WakeTrace:
+    """Diagnostic trace of a wake word event (own detection, a peer's claim, a solo near miss): `seconds/2` after the event it logs the
+    model's probability of every chunk in [event - seconds/2, event + seconds/2] (format_trace) and writes the model's input audio of
+    that span as a WAV file to `directory`, keeping the newest `keep` files.
+
+    On 2026-12-13 the living room scored a loud "Alexa" (-30 dBFS, 29 dB over the room) at 0.079 while the hallway detected it; the
+    near miss line only shows the best chunk up to the arbitration's decision, so a peak after it, or audio the model heard wrong,
+    stayed invisible. Fed by the audio thread, dumped by a timer thread. Off unless --wake-trace-seconds is set.
+    """
+
+    def __init__(self, seconds: float, directory: str, keep: int, peaks: WakePeaks, log: Callable[[str], None],
+                 wall: Callable[[], float] = time.time, clock: Callable[[], float] = time.monotonic,
+                 schedule: Optional[Callable[[float, Callable[[], None]], None]] = None) -> None:
+        self._half = seconds / 2
+        self._directory = directory
+        self._keep = keep
+        self._peaks = peaks
+        self._log = log
+        self._wall = wall
+        self._clock = clock
+        self._schedule = schedule or _start_timer
+        self._audio: Deque[Tuple[float, bytes]] = deque()
+        self._lock = threading.Lock()
+        self._pending: Dict[str, float] = {}  # word -> time of the event whose trace is scheduled (one trace covers the others)
+
+    def add(self, t: float, pcm16: bytes) -> None:
+        """A chunk of the model's input (16 kHz mono 16-bit PCM) that ended at monotonic time `t`."""
+        with self._lock:
+            self._audio.append((t, pcm16))
+            while self._audio and self._audio[0][0] < t - 2 * self._half - 1.0:
+                self._audio.popleft()
+
+    def event(self, word: str, t: float, reason: str) -> None:
+        """Trace `word` around monotonic time `t`, unless a trace of the same word already covers it."""
+        with self._lock:
+            pending = self._pending.get(word)
+            if pending is not None and abs(t - pending) < self._half:
+                return
+            self._pending[word] = t
+        wall_t = self._wall() - (self._clock() - t)
+        self._schedule(self._half + 0.1, lambda: self._dump(word, t, wall_t, reason))
+
+    def _dump(self, word: str, t: float, wall_t: float, reason: str) -> None:
+        since, until = t - self._half, t + self._half
+        with self._lock:
+            if self._pending.get(word) == t:
+                del self._pending[word]
+            audio = b"".join(pcm for c_t, pcm in self._audio if since <= c_t <= until)
+        wav = None
+        if audio:
+            try:
+                wav = self._write(word, wall_t, reason, audio)
+            except OSError as err:
+                self._log(f"Wake trace: cannot write the recording: {err}")
+        self._log(format_trace(word, reason, t, self._peaks.chunks(word, since, until), wav))
+
+    def _write(self, word: str, wall_t: float, reason: str, audio: bytes) -> str:
+        os.makedirs(self._directory, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(wall_t)) + f".{int(wall_t * 1000) % 1000:03d}"
+        safe = "".join(ch if ch.isalnum() or ch == "-" else "_" for ch in f"{word}-{reason}")
+        path = os.path.join(self._directory, f"{stamp}-{safe}.wav")
+        with wave.open(path, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(_RATE)
+            out.writeframes(audio)
+        names = sorted(n for n in os.listdir(self._directory) if n.endswith(".wav"))
+        for name in names[: max(0, len(names) - self._keep)]:
+            os.remove(os.path.join(self._directory, name))
+        return path
+
+
+def _start_timer(delay: float, fn: Callable[[], None]) -> None:
+    timer = threading.Timer(delay, fn)
+    timer.daemon = True
+    timer.start()
 
 
 SCORES = {"level": wake_level, "snr": wake_snr}  # the arbitration's score of a wake word (--arbitration-score): name -> fn(levels, frame_ms)

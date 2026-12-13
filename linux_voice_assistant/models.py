@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from google.protobuf import message
     from pymicro_wakeword import MicroWakeWord
     from pyopen_wakeword import OpenWakeWord
+    from .wake_metrics import WakeTrace
 
     from .entity import (
         ActiveVoicePipelineSensorEntity,
@@ -325,6 +326,10 @@ class ServerState:
     wake_metrics_seconds: float = 0.0  # seconds of raw microphone levels logged with each wake word (wake_metrics); 0 = off
     wake_near_miss_floor: float = 0.0  # probability over which a peak no satellite detected is logged (wake_metrics.SoloMisses); 0 = off
     wake_metrics_frame_ms: int = 20  # length of one level frame of that log
+    wake_trace_seconds: float = 0.0  # diagnostic trace around each wake word event (wake_metrics.WakeTrace); 0 = off
+    wake_trace_dir: str = "/dev/shm/lva-wake-trace"  # where that trace records the model's input
+    wake_trace_keep: int = 40  # newest recordings kept
+    wake_trace: Optional["WakeTrace"] = None  # set by the audio thread when the trace is on
     arbitration_weak_floor: float = 0.0  # a peak over this but under the threshold claims weakly a word a peer detected (arbitration.Arbiter); 0 = off
     arbitration_score: str = "level"  # wake_metrics.SCORES key the arbiter claims with
     arbiter: Optional["Arbiter"] = None  # arbitration between satellites that heard one wake word; None = the first to report it wins (HA)
