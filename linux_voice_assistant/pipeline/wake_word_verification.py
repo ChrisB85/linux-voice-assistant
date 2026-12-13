@@ -176,6 +176,7 @@ class WakeWordVerificationPipeline:  # pylint: disable=too-many-instance-attribu
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_STT_START:
             self._vad_started = False
+            self._endpointer.stt_started()
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -647,6 +648,7 @@ class WakeWordVerificationPipeline:  # pylint: disable=too-many-instance-attribu
         Send a start request and stream the microphone right after it. Every run this pipeline starts goes through here.
         :param messages: The start request, followed by the audio before the wake word for a verified run.
         """
+        self._endpointer.await_stt()
         self._connection.send_messages(messages)
         self._run_requested = True
         self._is_streaming_audio = True

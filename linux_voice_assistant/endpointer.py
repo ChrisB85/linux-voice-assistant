@@ -32,7 +32,21 @@ class ShortBurstEndpointer:
         self._ignore_s = ignore_s
         self.no_speech_s = no_speech_s
         self._max_blocks = int(history_s * RATE / 1024) + 1
+        self._stt_open = True  # Home Assistant started STT on the current run (await_stt / stt_started)
         self.reset()
+
+    def await_stt(self) -> None:
+        """A new run was requested: hold every end until Home Assistant starts STT on it (stt_started).
+
+        HA's VAD cannot start before HA starts STT, so "HA VAD did not start" means nothing until then: on 2026-12-13 HA
+        answered a wake word 8.7 s late and the 2 s listen timeout cut "Puść radio w sypialni i łazience" after "Puść radio".
+        The time before STT_START is not counted: the timeout and the short-burst end measure from it.
+        """
+        self._stt_open = False
+
+    def stt_started(self) -> None:
+        """Home Assistant started STT on the current run (VOICE_ASSISTANT_STT_START)."""
+        self._stt_open = True
 
     def reset(self) -> None:
         self._levels: List[float] = []
@@ -45,7 +59,7 @@ class ShortBurstEndpointer:
 
     def feed(self, chunk: bytes, ha_vad_started: bool) -> bool:
         """Feed one microphone block; True exactly once per stream when the end of audio should be sent."""
-        if ha_vad_started or self._requested or not chunk:
+        if ha_vad_started or self._requested or not chunk or not self._stt_open:
             return False
         samples = np.frombuffer(chunk, dtype="<i2").astype(np.float64)
         level = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0

@@ -188,6 +188,7 @@ class StandardPipeline:  # pylint: disable=too-many-instance-attributes
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_STT_START:
             self._vad_started = False
+            self._endpointer.stt_started()
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -634,6 +635,7 @@ class StandardPipeline:  # pylint: disable=too-many-instance-attributes
         Ask Home Assistant to start a run and stream the microphone to it.
         :param wake_word_phrase: Name of the wake word that started the conversation, empty if none did.
         """
+        self._endpointer.await_stt()
         self._connection.send_messages([_pipeline_start_request(wake_word_phrase)])
         self._run_requested = True
         self._is_streaming_audio = True
