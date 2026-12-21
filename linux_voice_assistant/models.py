@@ -313,6 +313,7 @@ class ServerState:
     announcement_output_delay_ms: int = 0  # see Preferences.announcement_output_delay_ms
     timed_announcement_expiry_s: float = 5.0  # how long after its start time a start time still applies to an announcement
     timed_announcement_fetch_timeout_s: float = 10.0  # network timeout of each download of a timed announcement
+    timed_announcement_max_lead_s: float = 60.0  # how far ahead a start time may be, a later one is ignored
     audio_input_channels: int = 1  # number of mic channels to capture
     timer_max_ring_seconds: float = 900.0
     stop_word_peak: float = 0.0  # highest stop word probability since it became active, logged when it ends (stop_word.py)

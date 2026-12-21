@@ -74,6 +74,7 @@ class MpvMediaPlayer:
         self._timed_generation = 0
         self._timed_timer: Any = None
         self._timed_dir: Optional[Path] = None
+        self._timed_pending = False  # a scheduled playback is downloading: an end of an earlier track must not finish it
 
         self._log.debug("MpvMediaPlayer initialized (device=%s, duck mode=%s)", device, duck_mode)
 
@@ -126,6 +127,10 @@ class MpvMediaPlayer:
 
         schedule, self._schedule = self._schedule, None
         if schedule is not None:
+            if self._player.state() != PlayerState.IDLE:
+                # A sound without a callback (mute, volume step) may still play: its end would start the announcement unscheduled
+                self._player.stop(for_replacement=True)
+            self._playlist = []  # filled by the download, so nothing starts the announcement before it
             self._play_timed(urls, schedule)
         else:
             # Start playing first URL
@@ -141,6 +146,9 @@ class MpvMediaPlayer:
 
     def _on_track_finished(self) -> None:
         """Called when a track finishes - plays next or invokes done callback."""
+        if self._timed_pending:
+            self._log.debug("Ignoring the end of an earlier track while a timed announcement downloads")
+            return
         if self._playlist:
             # More tracks to play
             next_url = self._playlist.pop(0)
@@ -182,17 +190,19 @@ class MpvMediaPlayer:
             generation = self._timed_generation
             directory = Path(tempfile.mkdtemp(prefix="lva-announcement-"))
             self._timed_dir = directory
+            self._timed_pending = True
 
         def prepare() -> None:
             try:
                 paths = self._fetch(urls, directory, schedule.fetch_timeout_s)
-            except OSError as err:
-                self._log.warning("Timed announcement: download failed (%s), playing it now", err)
+            except Exception as err:  # pylint: disable=broad-exception-caught  # any failure must still play the announcement
+                self._log.warning("Timed announcement: download failed (%r), playing it now", err)
                 paths = []
             with self._timed_lock:
                 if generation != self._timed_generation:
                     shutil.rmtree(directory, ignore_errors=True)
                     return
+                self._timed_pending = False
                 if not paths:
                     self._playlist = urls[1:]
                     self._player.play(urls[0], done_callback=self._on_track_finished, stop_first=False)
@@ -227,6 +237,7 @@ class MpvMediaPlayer:
         """Drop a scheduled start that has not happened yet and the files of an earlier scheduled playback."""
         with self._timed_lock:
             self._timed_generation += 1
+            self._timed_pending = False
             if self._timed_timer is not None:
                 self._timed_timer.cancel()
                 self._timed_timer = None

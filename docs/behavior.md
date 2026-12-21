@@ -235,7 +235,7 @@ If the announcement was started with `start_conversation`, the assistant listens
 downloads its sounds, loads them paused and is heard at that time; *Announcement Output Delay (ms)* says how long this
 satellite's audio output takes until the sound is heard. With the same start time on several satellites the announcement plays
 in every room together. The start time applies once and only to a voice announcement; it is ignored when it is older than
-`--timed-announcement-expiry` seconds. An announcement that is ready only after its time, or whose download fails, plays at once.
+`--timed-announcement-expiry` seconds or more than `--timed-announcement-max-lead` seconds ahead. An announcement that is ready only after its time, or whose download fails, plays at once.
 Saying "stop" before the start cancels it.
 
 ### Media player announcements and TTS (`announce: true`)

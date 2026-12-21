@@ -35,15 +35,19 @@ def parse_start(text: str) -> Optional[float]:
     return start
 
 
-def current_start(start: Optional[float], now: float, expiry_s: float) -> Optional[float]:
+def current_start(start: Optional[float], now: float, expiry_s: float, max_lead_s: float = math.inf) -> Optional[float]:
     """
     Keep a start time only while it can still apply to the announcement that arrives now.
     :param start: Start time read from Home Assistant, or None.
     :param now: Current Unix time.
     :param expiry_s: How long after the start time it still applies.
-    :return: The start time, or None when there is none or it expired.
+    :param max_lead_s: How far ahead a start time may be; a later one (e.g. milliseconds instead of seconds) is ignored with a warning.
+    :return: The start time, or None when there is none, it expired or it is too far ahead.
     """
     if start is None or now > start + expiry_s:
+        return None
+    if start > now + max_lead_s:
+        _LOGGER.warning("Ignoring announcement start time %.3f: %.0f s ahead, more than %.0f s", start, start - now, max_lead_s)
         return None
     return start
 

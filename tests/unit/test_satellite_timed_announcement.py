@@ -99,3 +99,11 @@ def test_output_delay_is_saved_and_used(tmp_path):
     with _at(1766330000.0):
         _announce(sat)
     assert sat.state.tts_player.schedule_next_play.call_args.args[1] == 0.175
+
+
+def test_start_too_far_ahead_plays_as_today(tmp_path):
+    sat = make_satellite(tmp_path, {"timed_announcement_max_lead_s": 60.0})
+    _set_start(sat, "1766330000123")
+    with _at(1766330000.0):
+        _announce(sat)
+    sat.state.tts_player.schedule_next_play.assert_not_called()

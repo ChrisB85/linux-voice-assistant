@@ -40,6 +40,14 @@ class TestCurrentStart:
     def test_no_start(self):
         assert current_start(None, now=100.0, expiry_s=5.0) is None
 
+    def test_start_too_far_ahead_is_ignored(self, caplog):
+        # review 2026-12-21: milliseconds instead of seconds waited for years with the music ducked
+        assert current_start(1766330000123.0, now=1766330000.0, expiry_s=5.0, max_lead_s=60.0) is None
+        assert "ahead" in caplog.text
+
+    def test_start_within_max_lead(self):
+        assert current_start(150.0, now=100.0, expiry_s=5.0, max_lead_s=60.0) == 150.0
+
 
 @pytest.fixture
 def http_files(tmp_path):

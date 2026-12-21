@@ -182,3 +182,27 @@ def test_clear_schedule_drops_an_unused_schedule():
 
     assert h.played() == [("http://ha/reply.mp3", False)]
     assert not h.background
+
+
+def test_a_sound_still_playing_does_not_start_the_announcement_early():
+    # review 2026-12-21: a mute/volume sound without a callback kept playing; its end popped the announcement URL and streamed it at once
+    h = Harness(now=1000.0)
+    h.lib.state.return_value = PlayerState.PLAYING
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.lib.stop.assert_called_once_with(for_replacement=True)
+    h.player._on_track_finished()  # the old sound ends during the download
+
+    h.lib.state.return_value = PlayerState.IDLE
+    h.run_background()
+    assert h.played() == [(str(h.fetched_dirs[0] / "0.mp3"), True)]
+
+
+def test_any_download_error_plays_the_original_urls():
+    # review 2026-12-21: http.client.IncompleteRead is not an OSError and killed the download thread: silence, music stayed ducked
+    h = Harness(now=1000.0, fetch_error=ValueError("IncompleteRead"))
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.run_background()
+
+    assert h.played() == [(URLS[0], False)]

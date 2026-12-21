@@ -885,7 +885,7 @@ class VoiceSatelliteProtocol(APIServer):
         entity = self.state.announcement_start_entity
         if entity is None:
             return
-        start = current_start(parse_start(entity.take()), time.time(), self.state.timed_announcement_expiry_s)
+        start = current_start(parse_start(entity.take()), time.time(), self.state.timed_announcement_expiry_s, self.state.timed_announcement_max_lead_s)
         if start is None:
             return
         _LOGGER.info("Announcement starts at %.3f (output delay %d ms)", start, self.state.announcement_output_delay_ms)
