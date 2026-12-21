@@ -53,11 +53,11 @@ from .entity import (
     ButtonEventSensorEntity,
     ButtonLockEntity,
     ContinueConversationSoundEntity,
-    OneShotTextEntity,
     LEDLightEntity,
     MediaPlayerEntity,
     MicSettingEntity,
     MuteSwitchEntity,
+    OneShotTextEntity,
     StopWordSensitivityNumberEntity,
     ThinkingSoundEntity,
     TimerRingingSwitchEntity,
@@ -72,6 +72,7 @@ from .peripheral_api import LVAEvent
 from .pipeline import StandardPipeline, VoicePipeline
 from .pipeline.choice import FALLBACK_LABEL, PipelineChoice, active_pipeline_label, pipeline_choice_from_name, pipeline_options, running_pipeline, warn_if_placeholder
 from .pipeline.wake_word_verification import WakeWordVerificationPipeline
+from .timed_announcement import current_start, parse_start
 from .timers import GET_TIMERS_TIMEOUT_SECONDS, TimerEvent, TimerSync
 from .wake_word.detection import stored_slot_sensitivities
 from .wake_word.download import describe_external_wake_word, download_external_wake_word, external_wake_word_id, is_supported, wake_words_to_download
@@ -424,6 +425,41 @@ class VoiceSatelliteProtocol(APIServer):
         elif self.state.follow_up_wake_word_entity not in self.state.entities:
             self.state.entities.append(self.state.follow_up_wake_word_entity)
         self.state.follow_up_wake_word_entity.server = self
+
+        # Timed announcement: Home Assistant writes the start time of its next announcement, so all satellites start it together
+        if self.state.announcement_start_entity is None:
+            self.state.announcement_start_entity = OneShotTextEntity(
+                server=self,
+                key=len(self.state.entities),
+                name="Announcement Start",
+                object_id="announcement_start",
+                icon="mdi:clock-start",
+                max_length=32,
+            )
+            self.state.entities.append(self.state.announcement_start_entity)
+        elif self.state.announcement_start_entity not in self.state.entities:
+            self.state.entities.append(self.state.announcement_start_entity)
+        self.state.announcement_start_entity.server = self
+
+        if self.state.announcement_output_delay_entity is None:
+            self.state.announcement_output_delay_entity = MicSettingEntity(
+                server=self,
+                key=len(self.state.entities),
+                name="Announcement Output Delay (ms)",
+                object_id="announcement_output_delay",
+                min_value=0.0,
+                max_value=1000.0,
+                get_value=lambda: float(self.state.announcement_output_delay_ms),
+                set_value=lambda val: self.state.persist_announcement_output_delay(float(val)),
+                icon="mdi:timer-sand",
+            )
+            self.state.entities.append(self.state.announcement_output_delay_entity)
+        elif self.state.announcement_output_delay_entity not in self.state.entities:
+            self.state.entities.append(self.state.announcement_output_delay_entity)
+        self.state.announcement_output_delay_entity.server = self
+        self.state.announcement_output_delay_entity.update_get_value(lambda: float(self.state.announcement_output_delay_ms))
+        self.state.announcement_output_delay_entity.update_set_value(lambda val: self.state.persist_announcement_output_delay(float(val)))  # type: ignore[arg-type]
+        self.state.announcement_output_delay_entity.sync_with_state()
         # Add/update voice pipeline select
         pipeline_select = self.state.voice_pipeline_entity
         if pipeline_select is None:
@@ -844,6 +880,17 @@ class VoiceSatelliteProtocol(APIServer):
     # Message routing
     # ------------------------------------------------------------------
 
+    def _schedule_timed_announcement(self) -> None:
+        """Let the announcement that arrives now start at the time Home Assistant wrote right before it, if any."""
+        entity = self.state.announcement_start_entity
+        if entity is None:
+            return
+        start = current_start(parse_start(entity.take()), time.time(), self.state.timed_announcement_expiry_s)
+        if start is None:
+            return
+        _LOGGER.info("Announcement starts at %.3f (output delay %d ms)", start, self.state.announcement_output_delay_ms)
+        self.state.tts_player.schedule_next_play(start, self.state.announcement_output_delay_ms / 1000, self.state.timed_announcement_fetch_timeout_s)
+
     def handle_message(self, msg: message.Message) -> Iterable[message.Message]:  # noqa: C901  (acceptable complexity for a message router)
         if isinstance(msg, VoiceAssistantEventResponse):
             # Pipeline event
@@ -859,7 +906,11 @@ class VoiceSatelliteProtocol(APIServer):
                 self._run_open = False
 
         elif isinstance(msg, VoiceAssistantAnnounceRequest):
-            self.pipeline.announce(msg)
+            self._schedule_timed_announcement()
+            try:
+                self.pipeline.announce(msg)
+            finally:
+                self.state.tts_player.clear_schedule()
 
         elif isinstance(msg, VoiceAssistantTimerEventResponse):
             self.handle_timer_event(VoiceAssistantTimerEventType(msg.event_type), msg)

@@ -171,6 +171,10 @@ class MpvMediaPlayer:
         """
         self._schedule = _Schedule(start_at, output_delay_s, fetch_timeout_s)
 
+    def clear_schedule(self) -> None:
+        """Drop a schedule that no :meth:`play` took, so it cannot delay a later playback."""
+        self._schedule = None
+
     def _play_timed(self, urls: List[str], schedule: _Schedule) -> None:
         """Download in the background, then load paused and start at the scheduled time."""
         with self._timed_lock:

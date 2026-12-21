@@ -140,6 +140,7 @@ class Preferences:
     mic_volume: int = 100  # 0–100, default maximum
     follow_up_timeout: int = 5  # seconds of silence before a follow-up listening is ended, 0 = leave it to HA
     listen_timeout: int = 0  # seconds of silence before a wake word / button listening is ended, 0 = leave it to HA
+    announcement_output_delay_ms: int = 0  # how long the audio output takes until a timed announcement is heard
     applied_migrations: List[int] = field(default_factory=list)  # numbers of the one-time migrations that already ran
     # Set when the names of the wake words in Home Assistant changed and its selection still has to be restored, see wake_word/reload.py.
     wake_word_names_changed: bool = False
@@ -279,6 +280,8 @@ class ServerState:
     follow_up_timeout_entity: "Optional[MicSettingEntity]" = None
     listen_timeout_entity: "Optional[MicSettingEntity]" = None
     follow_up_wake_word_entity: "Optional[OneShotTextEntity]" = None
+    announcement_start_entity: "Optional[OneShotTextEntity]" = None
+    announcement_output_delay_entity: "Optional[MicSettingEntity]" = None
     wake_words_changed: bool = False
     refractory_seconds: float = 0.0
     thinking_sound_enabled: bool = False
@@ -307,6 +310,9 @@ class ServerState:
     mic_volume: int = 100  # 0–100, default maximum
     follow_up_timeout: int = 5  # seconds, 0 = leave it to HA's own 15 s limit
     listen_timeout: int = 0  # seconds, 0 = leave it to HA's own 15 s limit
+    announcement_output_delay_ms: int = 0  # see Preferences.announcement_output_delay_ms
+    timed_announcement_expiry_s: float = 5.0  # how long after its start time a start time still applies to an announcement
+    timed_announcement_fetch_timeout_s: float = 10.0  # network timeout of each download of a timed announcement
     audio_input_channels: int = 1  # number of mic channels to capture
     timer_max_ring_seconds: float = 900.0
     stop_word_peak: float = 0.0  # highest stop word probability since it became active, logged when it ends (stop_word.py)
@@ -449,6 +455,17 @@ class ServerState:
         self.follow_up_timeout = value
         self.preferences.follow_up_timeout = value
         _LOGGER.info("Saving follow_up_timeout %s to %s", value, self.preferences_path)
+        self.preferences.save(self.preferences_path)
+
+    def persist_announcement_output_delay(self, milliseconds: float) -> None:
+        """Persist how long the audio output takes until a timed announcement is heard (0–1000 ms)."""
+        value = max(0, min(1000, int(round(milliseconds))))
+        if self.announcement_output_delay_ms == value and self.preferences.announcement_output_delay_ms == value:
+            return
+
+        self.announcement_output_delay_ms = value
+        self.preferences.announcement_output_delay_ms = value
+        _LOGGER.info("Saving announcement_output_delay_ms %s to %s", value, self.preferences_path)
         self.preferences.save(self.preferences_path)
 
     def persist_listen_timeout(self, seconds: float) -> None:

@@ -172,3 +172,13 @@ def test_files_are_removed_when_the_playlist_ends():
     on_finished()  # second file done
 
     assert not h.fetched_dirs[0].exists()
+
+
+def test_clear_schedule_drops_an_unused_schedule():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.clear_schedule()
+    h.player.play(["http://ha/reply.mp3"])
+
+    assert h.played() == [("http://ha/reply.mp3", False)]
+    assert not h.background

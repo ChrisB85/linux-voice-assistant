@@ -230,6 +230,14 @@ Triggered by Home Assistant's Assist satellite, for example `assist_satellite.an
 
 If the announcement was started with `start_conversation`, the assistant listens for your answer afterwards, exactly like a continued conversation (the music stays ducked until that conversation ends).
 
+**Timed start (several satellites together).** Home Assistant can write a start time into the text entity *Announcement Start*
+(Unix time in seconds with a decimal part, e.g. `1766330000.123`) right before it announces. The next voice announcement then
+downloads its sounds, loads them paused and is heard at that time; *Announcement Output Delay (ms)* says how long this
+satellite's audio output takes until the sound is heard. With the same start time on several satellites the announcement plays
+in every room together. The start time applies once and only to a voice announcement; it is ignored when it is older than
+`--timed-announcement-expiry` seconds. An announcement that is ready only after its time, or whose download fails, plays at once.
+Saying "stop" before the start cancels it.
+
 ### Media player announcements and TTS (`announce: true`)
 
 Triggered by a `media_player.play_media` call with `announce: true` on the LVA media player, which is also what `tts.speak` with `announce: true` does. The music is **ducked to 50 %** while the announcement is spoken, like on ESPHome devices, and the media player reports `announcing` until the announcement is over. The sound of a ringing timer is ducked as well, and so is a Sendspin player, see [Sendspin player](#sendspin-player).

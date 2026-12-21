@@ -486,6 +486,18 @@ async def main() -> None:
     )
     # ------------------------------------------------------------------
     parser.add_argument(
+        "--timed-announcement-expiry",
+        type=float,
+        default=5.0,
+        help="Seconds after the start time Home Assistant wrote that it still applies to the next announcement (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--timed-announcement-fetch-timeout",
+        type=float,
+        default=10.0,
+        help="Network timeout in seconds of each download of a timed announcement; a failed download plays it at once (default: %(default)s)",
+    )
+    parser.add_argument(
         "--timer-max-ring-seconds",
         type=float,
         default=900.0,  # 15 minutes
@@ -899,6 +911,9 @@ async def main() -> None:
         mic_volume=preferences.mic_volume,
         follow_up_timeout=preferences.follow_up_timeout,
         listen_timeout=preferences.listen_timeout,
+        announcement_output_delay_ms=preferences.announcement_output_delay_ms,
+        timed_announcement_expiry_s=args.timed_announcement_expiry,
+        timed_announcement_fetch_timeout_s=args.timed_announcement_fetch_timeout,
         mic_auto_gain=preferences.mic_auto_gain,
         mic_noise_suppression=preferences.mic_noise_suppression,
         audio_input_channels=args.audio_input_channels,
