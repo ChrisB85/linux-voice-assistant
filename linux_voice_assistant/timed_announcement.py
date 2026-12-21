@@ -1,0 +1,70 @@
+"""
+Start time of a timed announcement.
+
+Home Assistant writes the start time of its next announcement into a one-shot text entity of every satellite and then
+announces on all of them. Each satellite downloads the files, loads them paused and starts them at that time, so the
+announcement plays in every room together. The clocks of the satellites are synchronized by NTP.
+"""
+
+import logging
+import math
+import shutil
+import urllib.request
+from pathlib import Path
+from typing import List, Optional
+from urllib.parse import urlparse
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def parse_start(text: str) -> Optional[float]:
+    """
+    Read a start time written by Home Assistant.
+    :param text: Unix time in seconds with a decimal part, e.g. ``"1766330000.123"``.
+    :return: The time, or None when the text is empty or not a positive finite number (logged, except when empty).
+    """
+    if not text:
+        return None
+    try:
+        start = float(text)
+    except ValueError:
+        start = math.nan
+    if not math.isfinite(start) or start <= 0:
+        _LOGGER.warning("Ignoring announcement start time %r: not a positive Unix time", text)
+        return None
+    return start
+
+
+def current_start(start: Optional[float], now: float, expiry_s: float) -> Optional[float]:
+    """
+    Keep a start time only while it can still apply to the announcement that arrives now.
+    :param start: Start time read from Home Assistant, or None.
+    :param now: Current Unix time.
+    :param expiry_s: How long after the start time it still applies.
+    :return: The start time, or None when there is none or it expired.
+    """
+    if start is None or now > start + expiry_s:
+        return None
+    return start
+
+
+def fetch_to_files(urls: List[str], directory: Path, timeout_s: float) -> List[str]:
+    """
+    Download the files of an announcement, so they can be loaded and started without waiting for the network.
+    :param urls: HTTP(S) URLs or local paths, in playing order. Local paths are kept as they are.
+    :param directory: Where the downloads go.
+    :param timeout_s: Network timeout of each download.
+    :return: Local paths in the same order.
+    :raises OSError: A download failed (``urllib.error.URLError`` and ``HTTPError`` are subclasses).
+    """
+    paths: List[str] = []
+    for index, url in enumerate(urls):
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            paths.append(url)
+            continue
+        target = directory / f"{index}{Path(parsed.path).suffix}"
+        with urllib.request.urlopen(url, timeout=timeout_s) as response, open(target, "wb") as file:  # nosec B310 - scheme checked above
+            shutil.copyfileobj(response, file)
+        paths.append(str(target))
+    return paths

@@ -1,0 +1,81 @@
+"""Tests of the start time of a timed announcement: parsing, expiry and the download of its files."""
+
+import http.server
+import threading
+from pathlib import Path
+from urllib.error import HTTPError
+
+import pytest
+
+from linux_voice_assistant.timed_announcement import current_start, fetch_to_files, parse_start
+
+
+class TestParseStart:
+    def test_decimal_epoch(self):
+        assert parse_start("1766330000.123") == pytest.approx(1766330000.123)
+
+    @pytest.mark.parametrize("text", ["", "abc", "-1", "0", "nan", "inf"])
+    def test_anything_else_is_none(self, text):
+        assert parse_start(text) is None
+
+    def test_garbage_is_logged(self, caplog):
+        parse_start("abc")
+        assert "abc" in caplog.text
+
+    def test_empty_is_not_logged(self, caplog):
+        parse_start("")
+        assert caplog.text == ""
+
+
+class TestCurrentStart:
+    def test_start_within_expiry(self):
+        assert current_start(100.0, now=104.0, expiry_s=5.0) == 100.0
+
+    def test_start_in_the_future(self):
+        assert current_start(100.0, now=90.0, expiry_s=5.0) == 100.0
+
+    def test_expired_start(self):
+        assert current_start(100.0, now=106.0, expiry_s=5.0) is None
+
+    def test_no_start(self):
+        assert current_start(None, now=100.0, expiry_s=5.0) is None
+
+
+@pytest.fixture
+def http_files(tmp_path):
+    """Serve two files from a local HTTP server, return the base URL."""
+    served = tmp_path / "served"
+    served.mkdir()
+    (served / "chime.flac").write_bytes(b"chime")
+    (served / "tts.mp3").write_bytes(b"speech")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(served), **kwargs)
+
+        def log_message(self, *args):  # pylint: disable=arguments-differ
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+class TestFetchToFiles:
+    def test_downloads_in_order(self, http_files, tmp_path):
+        target = tmp_path / "out"
+        target.mkdir()
+        paths = fetch_to_files([f"{http_files}/chime.flac", f"{http_files}/tts.mp3"], target, timeout_s=5.0)
+        assert [Path(p).read_bytes() for p in paths] == [b"chime", b"speech"]
+        assert all(Path(p).parent == target for p in paths)
+
+    def test_missing_file_raises(self, http_files, tmp_path):
+        with pytest.raises(HTTPError):
+            fetch_to_files([f"{http_files}/missing.mp3"], tmp_path, timeout_s=5.0)
+
+    def test_local_path_is_kept(self, tmp_path):
+        local = tmp_path / "local.flac"
+        local.write_bytes(b"x")
+        assert fetch_to_files([str(local)], tmp_path, timeout_s=5.0) == [str(local)]
