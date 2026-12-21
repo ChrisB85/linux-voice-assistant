@@ -1025,10 +1025,10 @@ class TestFollowUpWakeWord:
         list(sat.handle_message(msg))
 
     def test_entity_created(self, tmp_path):
-        from linux_voice_assistant.entity import FollowUpWakeWordEntity
+        from linux_voice_assistant.entity import OneShotTextEntity
 
         sat = make_satellite(tmp_path)
-        assert isinstance(sat.state.follow_up_wake_word_entity, FollowUpWakeWordEntity)
+        assert isinstance(sat.state.follow_up_wake_word_entity, OneShotTextEntity)
         assert sat.state.follow_up_wake_word_entity in sat.state.entities
 
     def test_text_command_from_home_assistant_reaches_the_entity(self, tmp_path):

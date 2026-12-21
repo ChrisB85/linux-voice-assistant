@@ -1060,17 +1060,26 @@ class TestMicSettingEntitySelect:
 
 
 # ---------------------------------------------------------------------------
-# FollowUpWakeWordEntity
+# OneShotTextEntity
 # ---------------------------------------------------------------------------
 
 
 def make_follow_up_wake_word(server=None, key=7):
-    from linux_voice_assistant.entity import FollowUpWakeWordEntity
+    from linux_voice_assistant.entity import OneShotTextEntity
 
-    return FollowUpWakeWordEntity(server=server or make_server(), key=key, name="Follow-up Wake Word", object_id="follow_up_wake_word")
+    return OneShotTextEntity(server=server or make_server(), key=key, name="Follow-up Wake Word", object_id="follow_up_wake_word", icon="mdi:account-voice")
 
 
-class TestFollowUpWakeWordEntity:
+class TestOneShotTextEntity:
+    def test_lists_its_icon_and_max_length(self):
+        from aioesphomeapi.api_pb2 import ListEntitiesTextResponse  # type: ignore[attr-defined]
+
+        from linux_voice_assistant.entity import OneShotTextEntity
+
+        entity = OneShotTextEntity(server=make_server(), key=8, name="Announcement Start", object_id="announcement_start", icon="mdi:clock-start", max_length=32)
+        response = next(m for m in entity.handle_message(ListEntitiesRequest()) if isinstance(m, ListEntitiesTextResponse))
+        assert (response.icon, response.max_length, response.object_id) == ("mdi:clock-start", 32, "announcement_start")
+
     def test_list_entities_is_a_text_entity(self):
         from aioesphomeapi.api_pb2 import ListEntitiesTextResponse  # type: ignore[attr-defined]
 

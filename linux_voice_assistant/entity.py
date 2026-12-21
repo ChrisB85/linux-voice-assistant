@@ -935,21 +935,22 @@ class MicSettingEntity(ESPHomeEntity):
 # -----------------------------------------------------------------------------
 
 
-class FollowUpWakeWordEntity(ESPHomeEntity):
-    """One-shot hint set from Home Assistant: the wake word phrase the next follow-up listening reports.
+class OneShotTextEntity(ESPHomeEntity):
+    """Text set from Home Assistant that applies once: the next user reads it with :meth:`take`, which clears it.
 
-    A satellite with two assistants lets Home Assistant pick the pipeline by the wake word phrase of a stream. A
-    conversation Home Assistant starts itself (start_conversation, ask_question) has no wake word, so it always lands in
-    the first pipeline. Setting this to a wake word's phrase right before such a call makes the answer go to that
-    wake word's pipeline instead. It is consumed by the next announcement that starts a conversation.
+    Used for the follow-up wake word hint: a satellite with two assistants lets Home Assistant pick the pipeline by the
+    wake word phrase of a stream. A conversation Home Assistant starts itself (start_conversation, ask_question) has no
+    wake word, so it always lands in the first pipeline. Setting the hint to a wake word's phrase right before such a
+    call makes the answer go to that wake word's pipeline instead. Also used for the start time of the next announcement.
     """
 
-    def __init__(self, server: APIServer, key: int, name: str, object_id: str, icon: str = "mdi:account-voice") -> None:
+    def __init__(self, server: APIServer, key: int, name: str, object_id: str, icon: str, max_length: int = 64) -> None:
         ESPHomeEntity.__init__(self, server)
         self.key = key
         self.name = name
         self.object_id = object_id
         self.icon = icon
+        self.max_length = max_length
         self.value = ""
 
     def take(self) -> str:
@@ -971,7 +972,7 @@ class FollowUpWakeWordEntity(ESPHomeEntity):
                 entity_category=EntityCategory.CONFIG,
                 icon=self.icon,
                 min_length=0,
-                max_length=64,
+                max_length=self.max_length,
             )
         elif isinstance(msg, SubscribeHomeAssistantStatesRequest):
             yield TextStateResponse(key=self.key, state=self.value)
@@ -1375,7 +1376,7 @@ __all__ = [
     "MuteSwitchEntity",
     "ThinkingSoundEntity",
     "ContinueConversationSoundEntity",
-    "FollowUpWakeWordEntity",
+    "OneShotTextEntity",
     "TimerRingingSwitchEntity",
     "VoicePipelineSelectEntity",
     "ActiveVoicePipelineSensorEntity",

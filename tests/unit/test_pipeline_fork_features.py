@@ -10,7 +10,7 @@ import pytest
 from aioesphomeapi.api_pb2 import VoiceAssistantAnnounceRequest, VoiceAssistantAudio  # type: ignore[attr-defined]
 from aioesphomeapi.model import VoiceAssistantEventType
 
-from linux_voice_assistant.entity import FollowUpWakeWordEntity
+from linux_voice_assistant.entity import OneShotTextEntity
 from linux_voice_assistant.pipeline import StandardPipeline
 from linux_voice_assistant.pipeline.wake_word_verification import WakeWordVerificationPipeline
 
@@ -83,7 +83,7 @@ def test_follow_up_request_uses_the_follow_up_timeout(pipeline):
 
 
 def test_start_conversation_takes_the_follow_up_wake_word_once(pipeline):
-    hint = FollowUpWakeWordEntity(server=MagicMock(), key=1, name="Follow-up Wake Word", object_id="follow_up_wake_word")
+    hint = OneShotTextEntity(server=MagicMock(), key=1, name="Follow-up Wake Word", object_id="follow_up_wake_word", icon="mdi:account-voice")
     hint.value = "Alexa"
     pipeline.state.follow_up_wake_word_entity = hint
 

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
         ButtonLockEntity,
         ContinueConversationSoundEntity,
         ESPHomeEntity,
-        FollowUpWakeWordEntity,
+        OneShotTextEntity,
         LEDLightEntity,
         MediaPlayerEntity,
         MicSettingEntity,
@@ -278,7 +278,7 @@ class ServerState:
     mic_volume_entity: "Optional[MicSettingEntity]" = None
     follow_up_timeout_entity: "Optional[MicSettingEntity]" = None
     listen_timeout_entity: "Optional[MicSettingEntity]" = None
-    follow_up_wake_word_entity: "Optional[FollowUpWakeWordEntity]" = None
+    follow_up_wake_word_entity: "Optional[OneShotTextEntity]" = None
     wake_words_changed: bool = False
     refractory_seconds: float = 0.0
     thinking_sound_enabled: bool = False

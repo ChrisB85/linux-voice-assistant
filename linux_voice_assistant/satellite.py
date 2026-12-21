@@ -53,7 +53,7 @@ from .entity import (
     ButtonEventSensorEntity,
     ButtonLockEntity,
     ContinueConversationSoundEntity,
-    FollowUpWakeWordEntity,
+    OneShotTextEntity,
     LEDLightEntity,
     MediaPlayerEntity,
     MicSettingEntity,
@@ -413,11 +413,12 @@ class VoiceSatelliteProtocol(APIServer):
         # Follow-up wake word: one-shot hint from Home Assistant, which wake word's pipeline answers the next
         # conversation it starts itself (start_conversation / ask_question)
         if self.state.follow_up_wake_word_entity is None:
-            self.state.follow_up_wake_word_entity = FollowUpWakeWordEntity(
+            self.state.follow_up_wake_word_entity = OneShotTextEntity(
                 server=self,
                 key=len(self.state.entities),
                 name="Follow-up Wake Word",
                 object_id="follow_up_wake_word",
+                icon="mdi:account-voice",
             )
             self.state.entities.append(self.state.follow_up_wake_word_entity)
         elif self.state.follow_up_wake_word_entity not in self.state.entities:
