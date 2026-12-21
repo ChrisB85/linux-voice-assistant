@@ -61,12 +61,24 @@ def is_monitor(device: Any) -> bool:
     return bool(getattr(device, "isloopback", False))
 
 
+# PulseAudio's silent placeholder source while it has no input at all ("Null Input"); it records only silence.
+_NULL_SOURCE_ID = "auto_null"
+
+
+def is_null_source(device: Any) -> bool:
+    """
+    Tell whether an input device is the audio server's placeholder for "no input", which records only silence.
+    :param device: soundcard microphone.
+    """
+    return getattr(device, "id", None) == _NULL_SOURCE_ID
+
+
 def split_input_devices(devices: Iterable[Any]) -> InputDevices:
     """
-    Split input devices into microphones and monitor sources, keeping their order.
+    Split input devices into microphones and monitor sources, keeping their order. The null source is neither.
     :param devices: soundcard microphones, including monitor sources (``all_microphones(include_loopback=True)``).
     """
-    devices = list(devices)
+    devices = [device for device in devices if not is_null_source(device)]
     return InputDevices(
         microphones=tuple(device for device in devices if not is_monitor(device)),
         monitors=tuple(device for device in devices if is_monitor(device)),
@@ -120,6 +132,9 @@ def select_default_microphone(default: Optional[Any], devices: InputDevices, req
     :return: The default input if it is a microphone, otherwise the first microphone, or None if there is no
         microphone. None is logged as an error, or as a warning if no microphone is required.
     """
+    if default is not None and is_null_source(default):
+        _LOGGER.debug("The default input '%s' is the audio server's placeholder for no input and is not used", default.name)
+        default = None
     if default is not None and not is_monitor(default):
         _LOGGER.debug("Using the default input '%s' as microphone", default.name)
         return default

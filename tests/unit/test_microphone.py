@@ -547,3 +547,31 @@ def test_wait_for_microphone_gives_up_after_timeout(microphone):
     sleeps = []
     assert not microphone.wait_for_microphone("cam", timeout=2, interval=0.5, lookup=lookup, sleep=sleeps.append)
     assert sum(sleeps) == 2 and len(calls) == 5
+
+
+# PulseAudio offers a silent placeholder source "auto_null" ("Null Input") when it has no input at all; recording it gives a flat
+# level, which the stuck-microphone check reported for a satellite without a microphone (2026-12-21, --output-only).
+NULL_SOURCE = SimpleNamespace(id="auto_null", name="Null Input", isloopback=False)
+
+
+def test_split_input_devices_drops_the_null_source(microphone):
+    devices = microphone.split_input_devices([NULL_SOURCE, MONITOR, MIC])
+
+    assert devices == microphone.InputDevices(microphones=(MIC,), monitors=(MONITOR,))
+
+
+def test_default_null_source_is_no_microphone_for_output_only(microphone, caplog):
+    caplog.set_level(logging.DEBUG, logger="linux_voice_assistant.microphone")
+    devices = microphone.split_input_devices([NULL_SOURCE, MONITOR])
+
+    assert microphone.select_default_microphone(NULL_SOURCE, devices, required=False) is None
+    assert "No microphone found" in caplog.text
+    assert "Running without a microphone (output only)" in caplog.text
+
+
+def test_default_null_source_falls_back_to_a_real_microphone(microphone, caplog):
+    caplog.set_level(logging.DEBUG, logger="linux_voice_assistant.microphone")
+    devices = microphone.split_input_devices([NULL_SOURCE, USB_MIC])
+
+    assert microphone.select_default_microphone(NULL_SOURCE, devices) is USB_MIC
+    assert "using the first microphone 'USB Microphone Mono'" in caplog.text
