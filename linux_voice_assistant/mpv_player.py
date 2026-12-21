@@ -1,14 +1,29 @@
 # mpv_player.py
 import logging
+import shutil
+import tempfile
 import threading
-from typing import Callable, List, Optional, Set, Union
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, List, Optional, Set, Union
 
 from .peer_ducking import PEER_CONVERSATION_OWNER
 from .player.libmpv import LibMpvPlayer
 from .player.state import PlayerState
+from .timed_announcement import fetch_to_files
 
 _DUCK_OWNERS = ("conversation", "timer", "announce", "media_announcement", PEER_CONVERSATION_OWNER)
 _DUCK_MODES = ("duck", "pause")
+
+
+@dataclass(frozen=True)
+class _Schedule:
+    """When the next playback starts (see :meth:`MpvMediaPlayer.schedule_next_play`)."""
+
+    start_at: float
+    output_delay_s: float
+    fetch_timeout_s: float
 
 
 class MpvMediaPlayer:
@@ -19,11 +34,24 @@ class MpvMediaPlayer:
     delegates all playback logic to LibMpvPlayer.
     """
 
-    def __init__(self, device: str | None = None, name: str = "mpv", duck_mode: str = "duck") -> None:
+    def __init__(
+        self,
+        device: str | None = None,
+        name: str = "mpv",
+        duck_mode: str = "duck",
+        clock: Callable[[], float] = time.time,
+        fetch: Callable[[List[str], Path, float], List[str]] = fetch_to_files,
+        spawn: Optional[Callable[[Callable[[], None]], None]] = None,
+        timer: Callable[[float, Callable[[], None]], Any] = threading.Timer,
+    ) -> None:
         """
         :param device: mpv audio device name, None for the default.
         :param name: Name of the player in the log, for example ``music`` or ``tts``.
         :param duck_mode: ``duck`` lowers the volume while ducked, ``pause`` pauses playback and resumes it afterwards.
+        :param clock: Unix time, for a scheduled start.
+        :param fetch: Downloads the files of a scheduled playback.
+        :param spawn: Runs the download of a scheduled playback, by default in a daemon thread.
+        :param timer: Creates the timer that starts a scheduled playback (``threading.Timer`` interface).
         :raises ValueError: If the duck mode is not a known one.
         """
         if duck_mode not in _DUCK_MODES:
@@ -37,6 +65,15 @@ class MpvMediaPlayer:
         self._duck_owners: Set[str] = set()
         self._duck_mode = duck_mode
         self._paused_by_duck = False
+        self._clock = clock
+        self._fetch = fetch
+        self._spawn = spawn or (lambda work: threading.Thread(target=work, name=f"{name}-timed", daemon=True).start())
+        self._make_timer = timer
+        self._timed_lock = threading.Lock()
+        self._schedule: Optional[_Schedule] = None
+        self._timed_generation = 0
+        self._timed_timer: Any = None
+        self._timed_dir: Optional[Path] = None
 
         self._log.debug("MpvMediaPlayer initialized (device=%s, duck mode=%s)", device, duck_mode)
 
@@ -80,15 +117,20 @@ class MpvMediaPlayer:
 
         self._log.info("Playing %d URL(s): %s", len(urls), urls[0])
         self._release_pause_by_duck()
+        self._cancel_timed()
 
         # Store playlist and callback
         self._playlist = urls
         self._done_callback = done_callback
         self._done_on_supersede = done_on_supersede
 
-        # Start playing first URL
-        next_url = self._playlist.pop(0)
-        self._player.play(next_url, done_callback=self._on_track_finished, stop_first=stop_first)
+        schedule, self._schedule = self._schedule, None
+        if schedule is not None:
+            self._play_timed(urls, schedule)
+        else:
+            # Start playing first URL
+            next_url = self._playlist.pop(0)
+            self._player.play(next_url, done_callback=self._on_track_finished, stop_first=stop_first)
 
         if superseded is not None:
             self._log.debug("Invoking done_callback of the replaced playback")
@@ -106,6 +148,7 @@ class MpvMediaPlayer:
             self._player.play(next_url, done_callback=self._on_track_finished, stop_first=False)
         else:
             # Playlist finished
+            self._remove_timed_files()
             callback = self._done_callback
             self._done_callback = None
 
@@ -115,6 +158,81 @@ class MpvMediaPlayer:
                     callback()
                 except Exception as e:
                     self._log.exception("Error in done_callback: %s", e)
+
+    def schedule_next_play(self, start_at: float, output_delay_s: float, fetch_timeout_s: float) -> None:
+        """
+        Let the next :meth:`play` start at a given time instead of at once, so several players start it together.
+
+        The next ``play`` downloads its files, loads the first one paused and resumes it ``output_delay_s`` before
+        ``start_at``. Started late, it resumes at once. A failed download plays the original URLs at once.
+        :param start_at: Unix time at which the sound is heard.
+        :param output_delay_s: How long the audio output takes from resume until the sound is heard.
+        :param fetch_timeout_s: Network timeout of each download.
+        """
+        self._schedule = _Schedule(start_at, output_delay_s, fetch_timeout_s)
+
+    def _play_timed(self, urls: List[str], schedule: _Schedule) -> None:
+        """Download in the background, then load paused and start at the scheduled time."""
+        with self._timed_lock:
+            self._timed_generation += 1
+            generation = self._timed_generation
+            directory = Path(tempfile.mkdtemp(prefix="lva-announcement-"))
+            self._timed_dir = directory
+
+        def prepare() -> None:
+            try:
+                paths = self._fetch(urls, directory, schedule.fetch_timeout_s)
+            except OSError as err:
+                self._log.warning("Timed announcement: download failed (%s), playing it now", err)
+                paths = []
+            with self._timed_lock:
+                if generation != self._timed_generation:
+                    shutil.rmtree(directory, ignore_errors=True)
+                    return
+                if not paths:
+                    self._playlist = urls[1:]
+                    self._player.play(urls[0], done_callback=self._on_track_finished, stop_first=False)
+                    return
+                self._playlist = paths[1:]
+                self._player.play(paths[0], done_callback=self._on_track_finished, stop_first=True)
+                resume_at = schedule.start_at - schedule.output_delay_s
+                wait = resume_at - self._clock()
+                if wait <= 0:
+                    self._log.info("Timed announcement late by %.0f ms (start %.3f, output delay %.0f ms)", -wait * 1000, schedule.start_at, schedule.output_delay_s * 1000)
+                    self._player.resume()
+                    return
+                self._timed_timer = self._make_timer(wait, lambda: self._start_timed(generation, resume_at, schedule))
+                self._timed_timer.start()
+
+        self._spawn(prepare)
+
+    def _start_timed(self, generation: int, resume_at: float, schedule: _Schedule) -> None:
+        with self._timed_lock:
+            if generation != self._timed_generation:
+                return
+            self._timed_timer = None
+            self._log.info(
+                "Timed announcement started %.0f ms after its time (start %.3f, output delay %.0f ms)",
+                (self._clock() - resume_at) * 1000,
+                schedule.start_at,
+                schedule.output_delay_s * 1000,
+            )
+            self._player.resume()
+
+    def _cancel_timed(self) -> None:
+        """Drop a scheduled start that has not happened yet and the files of an earlier scheduled playback."""
+        with self._timed_lock:
+            self._timed_generation += 1
+            if self._timed_timer is not None:
+                self._timed_timer.cancel()
+                self._timed_timer = None
+        self._remove_timed_files()
+
+    def _remove_timed_files(self) -> None:
+        with self._timed_lock:
+            directory, self._timed_dir = self._timed_dir, None
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
 
     def pause(self) -> None:
         """Pause playback."""
@@ -132,6 +250,7 @@ class MpvMediaPlayer:
         """Stop playback and invoke the done callback if present."""
         self._log.debug("stop() called")
         self._release_pause_by_duck()
+        self._cancel_timed()
 
         self._player.stop()
 

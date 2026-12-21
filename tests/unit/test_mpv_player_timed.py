@@ -1,0 +1,174 @@
+"""Unit tests of the timed start of MpvMediaPlayer: an announcement scheduled for a time plays at that time."""
+
+import logging
+from pathlib import Path
+from typing import Callable, List, Optional
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from linux_voice_assistant.player.state import PlayerState
+
+
+class FakeTimer:
+    """Stands in for threading.Timer: records the delay, runs only when the test fires it."""
+
+    def __init__(self, delay: float, function: Callable[[], None]) -> None:
+        self.delay = delay
+        self.function = function
+        self.cancelled = False
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def fire(self) -> None:
+        if not self.cancelled:
+            self.function()
+
+
+class Harness:
+    """An MpvMediaPlayer with a mocked LibMpvPlayer, a set clock, a fake download and deferred background work."""
+
+    def __init__(self, now: float, fetch_error: Optional[Exception] = None) -> None:
+        self.now = now
+        self.fetch_error = fetch_error
+        self.fetched_dirs: List[Path] = []
+        self.background: List[Callable[[], None]] = []
+        self.timers: List[FakeTimer] = []
+        self.lib = MagicMock()
+        self.lib.state.return_value = PlayerState.IDLE
+        with patch("linux_voice_assistant.mpv_player.LibMpvPlayer", return_value=self.lib):
+            from linux_voice_assistant.mpv_player import MpvMediaPlayer
+
+            self.player = MpvMediaPlayer(
+                name="tts",
+                clock=lambda: self.now,
+                fetch=self.fetch,
+                spawn=self.background.append,
+                timer=self.make_timer,
+            )
+
+    def fetch(self, urls: List[str], directory: Path, timeout_s: float) -> List[str]:  # pylint: disable=unused-argument
+        if self.fetch_error is not None:
+            raise self.fetch_error
+        self.fetched_dirs.append(directory)
+        paths = []
+        for index, _url in enumerate(urls):
+            path = directory / f"{index}.mp3"
+            path.write_bytes(b"audio")
+            paths.append(str(path))
+        return paths
+
+    def make_timer(self, delay: float, function: Callable[[], None]) -> FakeTimer:
+        timer = FakeTimer(delay, function)
+        self.timers.append(timer)
+        return timer
+
+    def run_background(self) -> None:
+        while self.background:
+            self.background.pop(0)()
+
+    def played(self):
+        return [(c.args[0], c.kwargs.get("stop_first")) for c in self.lib.play.call_args_list]
+
+
+URLS = ["http://ha/chime.flac", "http://ha/tts.mp3"]
+
+
+def test_timed_play_loads_paused_and_resumes_at_start_minus_delay():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.2, fetch_timeout_s=10.0)
+    h.player.play(URLS, done_callback=MagicMock())
+    h.run_background()
+
+    assert h.played() == [(str(h.fetched_dirs[0] / "0.mp3"), True)]
+    h.lib.resume.assert_not_called()
+    assert h.timers[0].delay == pytest.approx(2.8)
+    h.timers[0].fire()
+    h.lib.resume.assert_called_once()
+
+
+def test_timed_play_late_resumes_immediately(caplog):
+    h = Harness(now=1005.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    with caplog.at_level(logging.INFO):
+        h.player.play(URLS)
+        h.run_background()
+
+    h.lib.resume.assert_called_once()
+    assert not h.timers
+    assert "late by 2000 ms" in caplog.text
+
+
+def test_timed_play_fetch_error_plays_original_urls(caplog):
+    h = Harness(now=1000.0, fetch_error=OSError("connection refused"))
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.run_background()
+
+    assert h.played() == [(URLS[0], False)]
+    assert not h.timers
+    assert "connection refused" in caplog.text
+
+
+def test_stop_before_start_cancels_timed_play():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.run_background()
+    h.player.stop()
+    h.timers[0].fire()
+
+    assert h.timers[0].cancelled
+    h.lib.resume.assert_not_called()
+
+
+def test_stop_during_download_drops_the_downloaded_files():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.player.stop()
+    h.run_background()
+
+    assert h.played() == []
+    assert not h.timers
+    assert not h.fetched_dirs[0].exists()
+
+
+def test_a_new_play_during_download_replaces_the_timed_one():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.player.play(["http://ha/reply.mp3"])
+    h.run_background()
+
+    assert h.played() == [("http://ha/reply.mp3", False)]
+    assert not h.timers
+
+
+def test_next_play_without_schedule_is_unchanged():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.run_background()
+    h.player.play(["http://ha/reply.mp3"])
+
+    assert h.played()[-1] == ("http://ha/reply.mp3", False)
+    assert not h.background
+
+
+def test_files_are_removed_when_the_playlist_ends():
+    h = Harness(now=1000.0)
+    h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
+    h.player.play(URLS)
+    h.run_background()
+    h.timers[0].fire()
+    on_finished = h.lib.play.call_args.kwargs["done_callback"]
+    on_finished()  # first file done, plays the second
+    assert h.played()[-1] == (str(h.fetched_dirs[0] / "1.mp3"), False)
+    on_finished()  # second file done
+
+    assert not h.fetched_dirs[0].exists()
