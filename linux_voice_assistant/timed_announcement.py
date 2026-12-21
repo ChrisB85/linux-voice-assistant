@@ -72,3 +72,18 @@ def fetch_to_files(urls: List[str], directory: Path, timeout_s: float) -> List[s
             shutil.copyfileobj(response, file)
         paths.append(str(target))
     return paths
+
+
+def join_files(paths: List[str]) -> str:
+    """
+    One mpv timeline playing local files back to back, for sounds that must keep their timing (chime, then speech).
+
+    Played one after another, mpv closes and reopens the audio output between files; that gap differs per device, so
+    satellites started together drift apart. An EDL timeline is one file to mpv; together with a fixed output format
+    (``audio-samplerate``, ``audio-channels``) the output stays open across the segments.
+    :param paths: Local file paths in playing order.
+    :return: The only path unchanged, otherwise an ``edl://`` URL (segment lengths in bytes, so any path is safe).
+    """
+    if len(paths) == 1:
+        return paths[0]
+    return "edl://" + ";".join(f"%{len(path.encode())}%{path}" for path in paths)

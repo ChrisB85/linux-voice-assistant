@@ -6,12 +6,12 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 from .peer_ducking import PEER_CONVERSATION_OWNER
 from .player.libmpv import LibMpvPlayer
 from .player.state import PlayerState
-from .timed_announcement import fetch_to_files
+from .timed_announcement import fetch_to_files, join_files
 
 _DUCK_OWNERS = ("conversation", "timer", "announce", "media_announcement", PEER_CONVERSATION_OWNER)
 _DUCK_MODES = ("duck", "pause")
@@ -43,6 +43,7 @@ class MpvMediaPlayer:
         fetch: Callable[[List[str], Path, float], List[str]] = fetch_to_files,
         spawn: Optional[Callable[[Callable[[], None]], None]] = None,
         timer: Callable[[float, Callable[[], None]], Any] = threading.Timer,
+        joined_output: Optional[Dict[str, str]] = None,
     ) -> None:
         """
         :param device: mpv audio device name, None for the default.
@@ -52,6 +53,8 @@ class MpvMediaPlayer:
         :param fetch: Downloads the files of a scheduled playback.
         :param spawn: Runs the download of a scheduled playback, by default in a daemon thread.
         :param timer: Creates the timer that starts a scheduled playback (``threading.Timer`` interface).
+        :param joined_output: mpv output options (``audio_samplerate``, ``audio_channels``) of a scheduled playback of
+            several files, which plays them as one timeline (:func:`join_files`); a fixed format keeps the output open.
         :raises ValueError: If the duck mode is not a known one.
         """
         if duck_mode not in _DUCK_MODES:
@@ -69,6 +72,7 @@ class MpvMediaPlayer:
         self._fetch = fetch
         self._spawn = spawn or (lambda work: threading.Thread(target=work, name=f"{name}-timed", daemon=True).start())
         self._make_timer = timer
+        self._joined_output = joined_output
         self._timed_lock = threading.Lock()
         self._schedule: Optional[_Schedule] = None
         self._timed_generation = 0
@@ -207,8 +211,12 @@ class MpvMediaPlayer:
                     self._playlist = urls[1:]
                     self._player.play(urls[0], done_callback=self._on_track_finished, stop_first=False)
                     return
-                self._playlist = paths[1:]
-                self._player.play(paths[0], done_callback=self._on_track_finished, stop_first=True)
+                # chime and speech as one timeline: between separate files mpv reopens the output, a gap that differs per device
+                self._playlist = []
+                if len(paths) > 1:
+                    self._player.play(join_files(paths), done_callback=self._on_track_finished, stop_first=True, options=self._joined_output)
+                else:
+                    self._player.play(paths[0], done_callback=self._on_track_finished, stop_first=True)
                 resume_at = schedule.start_at - schedule.output_delay_s
                 wait = resume_at - self._clock()
                 if wait <= 0:

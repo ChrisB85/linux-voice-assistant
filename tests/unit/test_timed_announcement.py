@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from linux_voice_assistant.timed_announcement import current_start, fetch_to_files, parse_start
+from linux_voice_assistant.timed_announcement import current_start, fetch_to_files, join_files, parse_start
 
 
 class TestParseStart:
@@ -87,3 +87,15 @@ class TestFetchToFiles:
         local = tmp_path / "local.flac"
         local.write_bytes(b"x")
         assert fetch_to_files([str(local)], tmp_path, timeout_s=5.0) == [str(local)]
+
+
+class TestJoinFiles:
+    def test_one_file_is_kept(self):
+        assert join_files(["/tmp/a/0.mp3"]) == "/tmp/a/0.mp3"
+
+    def test_several_files_become_one_edl_timeline(self):
+        assert join_files(["/tmp/a/0.flac", "/tmp/a/1.mp3"]) == "edl://%13%/tmp/a/0.flac;%12%/tmp/a/1.mp3"
+
+    def test_lengths_are_in_bytes(self):
+        # mpv counts the %len% prefix in bytes, so a non-ASCII path must not shift the next segment
+        assert join_files(["/tmp/ł/0.mp3", "/tmp/b"]) == "edl://%13%/tmp/ł/0.mp3;%6%/tmp/b"

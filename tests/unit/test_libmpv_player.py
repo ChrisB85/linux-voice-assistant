@@ -180,3 +180,16 @@ class TestOnEndFile:
             _wait_for_timer(player)
 
         assert player.state() == PlayerState.IDLE
+
+
+class TestPlayOptions:
+    def test_play_without_options_uses_play(self, player):
+        player.play("/tmp/a.mp3")
+        player._mpv.play.assert_called_once_with("/tmp/a.mp3")
+        player._mpv.loadfile.assert_not_called()
+
+    def test_play_with_options_sets_them_for_this_file_only(self, player):
+        # loadfile options hold during this file and are restored after it (mpv manual, loadfile)
+        player.play("edl://x", options={"audio_samplerate": "48000", "audio_channels": "stereo"})
+        player._mpv.loadfile.assert_called_once_with("edl://x", audio_samplerate="48000", audio_channels="stereo")
+        player._mpv.play.assert_not_called()

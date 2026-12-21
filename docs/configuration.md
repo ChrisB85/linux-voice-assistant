@@ -80,6 +80,11 @@ usage: __main__.py [-h] [--name NAME] [--audio-input-device AUDIO_INPUT_DEVICE] 
 | `--enable-thinking-sound` | `ENABLE_THINKING_SOUND` | Enable thinking sound on startup | False |
 | `--enable-continue-conversation-sound` | `ENABLE_CONTINUE_CONVERSATION_SOUND` | `1` plays a sound when the microphone opens again for a follow-up question, `0` does not. See [behavior](behavior.md#talking-to-the-assistant) | 0 |
 | `--voice-pipeline` | `VOICE_PIPELINE` | Sets the select *Voice pipeline* at startup and stores it: `standard`, `second_verification` or `incubator`. Not set: the stored value is kept, which is `standard` until it is changed. `second_verification` only runs while Home Assistant asks for wake word audio, `incubator` is a placeholder; otherwise the standard pipeline runs. See [Voice pipeline](#voice-pipeline) | not set (stored value, `standard`) |
+| `--timed-announcement-expiry` | none | Seconds after the start time in *Announcement Start* that it still applies to the next announcement, see [behavior](behavior.md) (Timed start) | 5.0 |
+| `--timed-announcement-max-lead` | none | Seconds a start time may be ahead; a later one is ignored and the announcement plays at once | 60.0 |
+| `--timed-announcement-fetch-timeout` | none | Network timeout in seconds of each download of a timed announcement; a failed download plays it at once | 10.0 |
+| `--timed-announcement-samplerate` | none | Output sample rate of a timed announcement with a chime: chime and speech play as one stream, so the output is not reopened between them | 48000 |
+| `--timed-announcement-channels` | none | Output channel layout (mpv `--audio-channels`) of a timed announcement with a chime | stereo |
 | `--timer-max-ring-seconds` | `TIMER_MAX_RING_SECONDS` | Seconds after which the timer stops ringing. `0` turns the limit off: a timer then rings until it is stopped | 900.0 |
 
 </details>

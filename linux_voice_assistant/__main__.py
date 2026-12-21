@@ -504,6 +504,18 @@ async def main() -> None:
         help="Network timeout in seconds of each download of a timed announcement; a failed download plays it at once (default: %(default)s)",
     )
     parser.add_argument(
+        "--timed-announcement-samplerate",
+        type=int,
+        default=48000,
+        help="Output sample rate of a timed announcement with a chime: chime and speech play as one stream in this format, "
+        "so the audio output is not reopened between them (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--timed-announcement-channels",
+        default="stereo",
+        help="Output channel layout (mpv --audio-channels) of a timed announcement with a chime, see --timed-announcement-samplerate (default: %(default)s)",
+    )
+    parser.add_argument(
         "--timer-max-ring-seconds",
         type=float,
         default=900.0,  # 15 minutes
@@ -873,7 +885,11 @@ async def main() -> None:
         active_wake_words=set(wake_word_slots),
         stop_word=stop_model,
         music_player=MpvMediaPlayer(device=args.music_output_device or args.audio_output_device, name="music", duck_mode=args.mpv_player_duck_mode),
-        tts_player=MpvMediaPlayer(device=args.audio_output_device, name="tts"),
+        tts_player=MpvMediaPlayer(
+            device=args.audio_output_device,
+            name="tts",
+            joined_output={"audio_samplerate": str(args.timed_announcement_samplerate), "audio_channels": args.timed_announcement_channels},
+        ),
         alarm_player=MpvMediaPlayer(device=args.audio_output_device, name="alarm"),
         sendspin_player=sendspin_player,
         sendspin_volume_sync=args.sendspin_volume_sync == 1,

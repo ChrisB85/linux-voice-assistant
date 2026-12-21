@@ -1,7 +1,7 @@
 import logging
 import threading
 import time
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional
 
 import mpv
 
@@ -98,12 +98,14 @@ class LibMpvPlayer(AudioPlayer):
         url: str,
         done_callback: Optional[Callable[[], None]] = None,
         stop_first: bool = True,
+        options: Optional[Dict[str, str]] = None,
     ) -> None:
         """
         Start playback of a media URL.
         :param url: Media URL or local file path.
         :param done_callback: Optional callback invoked when playback finishes.
         :param stop_first: If True, start playback in paused state.
+        :param options: mpv options (python-mpv names, e.g. ``audio_samplerate``) that hold for this file only.
         """
         with self._state_lock:
             self._log.debug("play: current_state=%s", self._state)
@@ -112,7 +114,10 @@ class LibMpvPlayer(AudioPlayer):
             self._last_error = None
             self._set_state(PlayerState.LOADING)
         self._mpv.pause = stop_first
-        self._mpv.play(url)
+        if options:
+            self._mpv.loadfile(url, **options)
+        else:
+            self._mpv.play(url)
 
     def pause(self) -> None:
         """Pause playback."""
