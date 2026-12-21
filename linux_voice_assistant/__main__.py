@@ -507,13 +507,13 @@ async def main() -> None:
         "--timed-announcement-samplerate",
         type=int,
         default=48000,
-        help="Output sample rate of a timed announcement with a chime: chime and speech play as one stream in this format, "
-        "so the audio output is not reopened between them (default: %(default)s)",
+        help="Output sample rate of the voice player (replies, announcements): a timed announcement plays chime and speech "
+        "as one stream, which keeps the audio output open between them only in a fixed format (default: %(default)s)",
     )
     parser.add_argument(
         "--timed-announcement-channels",
         default="stereo",
-        help="Output channel layout (mpv --audio-channels) of a timed announcement with a chime, see --timed-announcement-samplerate (default: %(default)s)",
+        help="Output channel layout (mpv --audio-channels) of the voice player, see --timed-announcement-samplerate (default: %(default)s)",
     )
     parser.add_argument(
         "--timer-max-ring-seconds",
@@ -888,7 +888,7 @@ async def main() -> None:
         tts_player=MpvMediaPlayer(
             device=args.audio_output_device,
             name="tts",
-            joined_output={"audio_samplerate": str(args.timed_announcement_samplerate), "audio_channels": args.timed_announcement_channels},
+            output_format={"audio-samplerate": str(args.timed_announcement_samplerate), "audio-channels": args.timed_announcement_channels},
         ),
         alarm_player=MpvMediaPlayer(device=args.audio_output_device, name="alarm"),
         sendspin_player=sendspin_player,

@@ -83,8 +83,8 @@ usage: __main__.py [-h] [--name NAME] [--audio-input-device AUDIO_INPUT_DEVICE] 
 | `--timed-announcement-expiry` | none | Seconds after the start time in *Announcement Start* that it still applies to the next announcement, see [behavior](behavior.md) (Timed start) | 5.0 |
 | `--timed-announcement-max-lead` | none | Seconds a start time may be ahead; a later one is ignored and the announcement plays at once | 60.0 |
 | `--timed-announcement-fetch-timeout` | none | Network timeout in seconds of each download of a timed announcement; a failed download plays it at once | 10.0 |
-| `--timed-announcement-samplerate` | none | Output sample rate of a timed announcement with a chime: chime and speech play as one stream, so the output is not reopened between them | 48000 |
-| `--timed-announcement-channels` | none | Output channel layout (mpv `--audio-channels`) of a timed announcement with a chime | stereo |
+| `--timed-announcement-samplerate` | none | Output sample rate of the voice player; a timed announcement plays chime and speech as one stream, which keeps the output open between them only in a fixed format | 48000 |
+| `--timed-announcement-channels` | none | Output channel layout (mpv `--audio-channels`) of the voice player | stereo |
 | `--timer-max-ring-seconds` | `TIMER_MAX_RING_SECONDS` | Seconds after which the timer stops ringing. `0` turns the limit off: a timer then rings until it is stopped | 900.0 |
 
 </details>

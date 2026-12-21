@@ -33,7 +33,7 @@ class FakeTimer:
 class Harness:
     """An MpvMediaPlayer with a mocked LibMpvPlayer, a set clock, a fake download and deferred background work."""
 
-    def __init__(self, now: float, fetch_error: Optional[Exception] = None, joined_output: Optional[dict] = None) -> None:
+    def __init__(self, now: float, fetch_error: Optional[Exception] = None, output_format: Optional[dict] = None) -> None:
         self.now = now
         self.fetch_error = fetch_error
         self.fetched_dirs: List[Path] = []
@@ -41,7 +41,7 @@ class Harness:
         self.timers: List[FakeTimer] = []
         self.lib = MagicMock()
         self.lib.state.return_value = PlayerState.IDLE
-        with patch("linux_voice_assistant.mpv_player.LibMpvPlayer", return_value=self.lib):
+        with patch("linux_voice_assistant.mpv_player.LibMpvPlayer", return_value=self.lib) as lib_class:
             from linux_voice_assistant.mpv_player import MpvMediaPlayer
 
             self.player = MpvMediaPlayer(
@@ -50,8 +50,9 @@ class Harness:
                 fetch=self.fetch,
                 spawn=self.background.append,
                 timer=self.make_timer,
-                joined_output=joined_output,
+                output_format=output_format,
             )
+        self.lib_kwargs = lib_class.call_args.kwargs
 
     def fetch(self, urls: List[str], directory: Path, timeout_s: float) -> List[str]:  # pylint: disable=unused-argument
         if self.fetch_error is not None:
@@ -209,16 +210,18 @@ def test_any_download_error_plays_the_original_urls():
 
 def test_chime_and_speech_play_as_one_file_in_a_fixed_output_format():
     # 2026-12-21: played one after another, mpv closed and reopened the audio output between chime and speech; the gap
-    # differed per device (Bluetooth most), so the speech drifted apart although the chime started together
-    output = {"audio_samplerate": "48000", "audio_channels": "stereo"}
-    h = Harness(now=1000.0, joined_output=output)
+    # differed per device (Bluetooth most), so the speech drifted apart although the chime started together. The fixed format
+    # belongs to the player (not to the file: restored at its end, it cut the end of the speech)
+    output = {"audio-samplerate": "48000", "audio-channels": "stereo"}
+    h = Harness(now=1000.0, output_format=output)
     done = MagicMock()
     h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
     h.player.play(URLS, done_callback=done)
     h.run_background()
 
+    assert h.lib_kwargs["output_format"] == output
     assert h.lib.play.call_count == 1
-    assert h.lib.play.call_args.kwargs["options"] == output
+    assert "options" not in h.lib.play.call_args.kwargs
     h.timers[0].fire()
     h.lib.play.call_args.kwargs["done_callback"]()
     done.assert_called_once()
@@ -226,10 +229,9 @@ def test_chime_and_speech_play_as_one_file_in_a_fixed_output_format():
 
 
 def test_a_single_timed_file_plays_as_it_is():
-    h = Harness(now=1000.0, joined_output={"audio_samplerate": "48000"})
+    h = Harness(now=1000.0, output_format={"audio-samplerate": "48000"})
     h.player.schedule_next_play(1003.0, output_delay_s=0.0, fetch_timeout_s=10.0)
     h.player.play(["http://ha/tts.mp3"])
     h.run_background()
 
     assert h.played() == [(str(h.fetched_dirs[0] / "0.mp3"), True)]
-    assert h.lib.play.call_args.kwargs.get("options") is None

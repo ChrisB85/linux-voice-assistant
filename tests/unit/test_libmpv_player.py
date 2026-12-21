@@ -182,14 +182,28 @@ class TestOnEndFile:
         assert player.state() == PlayerState.IDLE
 
 
-class TestPlayOptions:
-    def test_play_without_options_uses_play(self, player):
+class TestOutputFormat:
+    def test_play_uses_play(self, player):
         player.play("/tmp/a.mp3")
         player._mpv.play.assert_called_once_with("/tmp/a.mp3")
-        player._mpv.loadfile.assert_not_called()
 
-    def test_play_with_options_sets_them_for_this_file_only(self, player):
-        # loadfile options hold during this file and are restored after it (mpv manual, loadfile)
-        player.play("edl://x", options={"audio_samplerate": "48000", "audio_channels": "stereo"})
-        player._mpv.loadfile.assert_called_once_with("edl://x", audio_samplerate="48000", audio_channels="stereo")
-        player._mpv.play.assert_not_called()
+    def test_output_format_is_set_once_for_every_file(self):
+        # 2026-12-21: set as loadfile options it was restored at the end of the file, which reopened the output and dropped the
+        # buffered end of the speech (dishwasher announcement cut short); a fixed player-wide format keeps the output as it is
+        mock = MagicMock()
+        with patch("linux_voice_assistant.player.libmpv.mpv.MPV", return_value=mock):
+            from linux_voice_assistant.player.libmpv import LibMpvPlayer
+
+            LibMpvPlayer(output_format={"audio-samplerate": "48000", "audio-channels": "stereo"})
+
+        mock.__setitem__.assert_any_call("audio-samplerate", "48000")
+        mock.__setitem__.assert_any_call("audio-channels", "stereo")
+
+    def test_without_output_format_nothing_is_forced(self):
+        mock = MagicMock()
+        with patch("linux_voice_assistant.player.libmpv.mpv.MPV", return_value=mock):
+            from linux_voice_assistant.player.libmpv import LibMpvPlayer
+
+            LibMpvPlayer()
+
+        assert "audio-samplerate" not in [c.args[0] for c in mock.__setitem__.call_args_list]

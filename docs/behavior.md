@@ -236,9 +236,11 @@ downloads its sounds, loads them paused and is heard at that time; *Announcement
 satellite's audio output takes until the sound is heard. With the same start time on several satellites the announcement plays
 in every room together. The start time applies once and only to a voice announcement; it is ignored when it is older than
 `--timed-announcement-expiry` seconds or more than `--timed-announcement-max-lead` seconds ahead. An announcement that is ready only after its time, or whose download fails, plays at once.
-A chime and the speech play as one stream (an mpv EDL timeline) in the fixed output format `--timed-announcement-samplerate`
-and `--timed-announcement-channels`: played as two files, mpv would close and reopen the audio output between them, a gap that
-differs per device, so the speech would drift apart between rooms although the chime started together.
+A chime and the speech play as one stream (an mpv EDL timeline); the voice player keeps one output format for every sound
+(`--timed-announcement-samplerate`, `--timed-announcement-channels`). Played as two files, mpv would close and reopen the audio
+output between them, a gap that differs per device, so the speech would drift apart between rooms although the chime started
+together. The format belongs to the player, not to the file: an option set for one file is restored when it ends, which reopens
+the output and drops the end of the speech still buffered there.
 Saying "stop" before the start cancels it.
 
 ### Media player announcements and TTS (`announce: true`)

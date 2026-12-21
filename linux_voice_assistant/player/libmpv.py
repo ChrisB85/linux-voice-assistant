@@ -31,10 +31,12 @@ class LibMpvPlayer(AudioPlayer):
     - volume handling with ducking support
     """
 
-    def __init__(self, device: Optional[str] = None, name: str = "mpv") -> None:
+    def __init__(self, device: Optional[str] = None, name: str = "mpv", output_format: Optional[Dict[str, str]] = None) -> None:
         """
         :param device: mpv audio device name, None for the default.
         :param name: Name of the player in the log, for example ``music`` or ``tts``.
+        :param output_format: mpv options fixing the output format for every file (``audio-samplerate``, ``audio-channels``),
+            so files of different formats in one timeline do not reopen the output; None keeps each file's format.
         """
         self._log = logging.getLogger(f"{self.__class__.__name__}[{name}]")
         self._state: PlayerState = PlayerState.IDLE
@@ -71,6 +73,11 @@ class LibMpvPlayer(AudioPlayer):
         # noticeable latency for a user-facing notification sound.
         self._mpv["audio-buffer"] = _AUDIO_BUFFER_SECS
 
+        # Player-wide, not per file: options given to loadfile are restored when the file ends, which reopens the output
+        # and drops the audio still buffered there, the end of the speech (2026-12-21).
+        for option, value in (output_format or {}).items():
+            self._mpv[option] = value
+
         # audio-stream-silence is deliberately not set. It does not keep the
         # PulseAudio/PipeWire stream open between files (mpv closes the audio
         # device when a file ends), but it plays about 100 ms of silence before
@@ -98,14 +105,12 @@ class LibMpvPlayer(AudioPlayer):
         url: str,
         done_callback: Optional[Callable[[], None]] = None,
         stop_first: bool = True,
-        options: Optional[Dict[str, str]] = None,
     ) -> None:
         """
         Start playback of a media URL.
         :param url: Media URL or local file path.
         :param done_callback: Optional callback invoked when playback finishes.
         :param stop_first: If True, start playback in paused state.
-        :param options: mpv options (python-mpv names, e.g. ``audio_samplerate``) that hold for this file only.
         """
         with self._state_lock:
             self._log.debug("play: current_state=%s", self._state)
@@ -114,10 +119,7 @@ class LibMpvPlayer(AudioPlayer):
             self._last_error = None
             self._set_state(PlayerState.LOADING)
         self._mpv.pause = stop_first
-        if options:
-            self._mpv.loadfile(url, **options)
-        else:
-            self._mpv.play(url)
+        self._mpv.play(url)
 
     def pause(self) -> None:
         """Pause playback."""
