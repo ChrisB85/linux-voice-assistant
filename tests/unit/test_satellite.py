@@ -1323,6 +1323,25 @@ class TestDuckStreamLevel:
         ducker.set_level.assert_called_once_with("12.0")
 
 
+class TestEntitySinkVolume:
+    NIGHT = "input_boolean.night_mode"
+
+    def _sat(self, tmp_path):
+        volume = MagicMock()
+        volume.entity_id = self.NIGHT
+        return make_satellite(tmp_path, state_overrides={"entity_sink_volume": volume}), volume
+
+    def test_subscribes_to_the_entity(self, tmp_path):
+        sat, _ = self._sat(tmp_path)
+        replies = list(sat.handle_message(SubscribeHomeAssistantStatesRequest()))
+        assert [r.entity_id for r in replies if isinstance(r, SubscribeHomeAssistantStateResponse)] == [self.NIGHT]
+
+    def test_state_goes_to_the_sink_volume(self, tmp_path):
+        sat, volume = self._sat(tmp_path)
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.NIGHT, state="on")))
+        volume.set_state.assert_called_once_with(self.NIGHT, "on")
+
+
 class TestPeerDucking:
     HALL = "assist_satellite.hall"
 

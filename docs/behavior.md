@@ -409,6 +409,10 @@ Some hardware can also mute its microphone itself. That **hardware mute** is sep
   - The sink volume changes everything that plays on that sink, not only LVA.
   - **Sendspin player.** With volume hardware sync, volume and mute are not synced with the Sendspin group in either direction: LVA sends neither to the group and does not take over the group volume or mute (see [Sendspin player](#sendspin-player)), because a Sendspin player on the same sink would otherwise be lowered twice, by the sink and by its group volume. With the Sendspin bridge on, LVA logs a warning about this at startup. Ducking of the Sendspin player is not affected.
   - If the sound server is not reachable, LVA logs a warning and tries again (after 1 s, then up to every 60 s). The last requested volume is set once it is reachable. A sink that does not exist logs `Cannot set the volume: sink <name> not found in the sound server`.
+- **Sink volume by an entity (`--sink-volume-entity`, `--sink-volume-on`, `--sink-volume-off`).** An on/off entity of Home Assistant, for example a night mode switch, sets the volume of the sink of LVA's output device: one volume while it is on, another one while it is off. LVA's own volume (the media player entity) does not change, the two multiply. Everything that plays on that sink gets quieter or louder.
+  - Home Assistant sends the state when it connects and on every change, and LVA sets the volume each time. Without a connection, and while the entity is `unavailable` or `unknown`, the last volume stays.
+  - A sink volume changed by someone else stays until the next state from Home Assistant.
+  - All three options are needed, and they cannot be combined with `--enable-volume-hardware-sync 1`; otherwise LVA exits with an error at start.
 - A separate **Mic Volume** controls the microphone level. It does not affect playback, see [configuration.md](configuration.md). It is saved in `preferences.json` and restored after a restart. Only an explicitly given `--mic-volume` (0 to 100) overrides the stored value on start. Without it, the stored value is used, or 100 if none is stored yet.
 
 ---

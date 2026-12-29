@@ -133,6 +133,18 @@ if [ -n "${ENABLE_VOLUME_HARDWARE_SYNC}" ]; then
   EXTRA_ARGS+=( "--enable-volume-hardware-sync" "$ENABLE_VOLUME_HARDWARE_SYNC" )
 fi
 
+if [ -n "${SINK_VOLUME_ENTITY}" ]; then
+  EXTRA_ARGS+=( "--sink-volume-entity" "$SINK_VOLUME_ENTITY" )
+fi
+
+if [ -n "${SINK_VOLUME_ON}" ]; then
+  EXTRA_ARGS+=( "--sink-volume-on" "$SINK_VOLUME_ON" )
+fi
+
+if [ -n "${SINK_VOLUME_OFF}" ]; then
+  EXTRA_ARGS+=( "--sink-volume-off" "$SINK_VOLUME_OFF" )
+fi
+
 if [ -n "${ENABLE_SENDSPIN_BRIDGE}" ]; then
   EXTRA_ARGS+=( "--enable-sendspin-bridge" "$ENABLE_SENDSPIN_BRIDGE" )
 fi

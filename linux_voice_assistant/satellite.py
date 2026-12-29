@@ -966,6 +966,8 @@ class VoiceSatelliteProtocol(APIServer):
                 self.state.music_stream_ducker.set_level(msg.state)
             if self.state.peer_ducking is not None:
                 self.state.peer_ducking.set_state(msg.entity_id, msg.state)
+            if self.state.entity_sink_volume is not None:
+                self.state.entity_sink_volume.set_state(msg.entity_id, msg.state)
         elif isinstance(
             msg,
             (
@@ -1051,12 +1053,14 @@ class VoiceSatelliteProtocol(APIServer):
     # ------------------------------------------------------------------
 
     def _home_assistant_state_subscriptions(self) -> Iterable[SubscribeHomeAssistantStateResponse]:
-        """The Home Assistant entities whose states LVA asks for: the level of a capped stream and the other satellites."""
+        """The Home Assistant entities whose states LVA asks for: the level of a capped stream, the other satellites and the switch of the sink volume."""
         if self.state.duck_stream_level_entity:
             yield SubscribeHomeAssistantStateResponse(entity_id=self.state.duck_stream_level_entity)
         if self.state.peer_ducking is not None:
             for entity_id in self.state.peer_ducking.entity_ids:
                 yield SubscribeHomeAssistantStateResponse(entity_id=entity_id)
+        if self.state.entity_sink_volume is not None:
+            yield SubscribeHomeAssistantStateResponse(entity_id=self.state.entity_sink_volume.entity_id)
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         super().connection_lost(exc)

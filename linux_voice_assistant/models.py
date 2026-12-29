@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     )
     from .arbitration import Arbiter
     from .mpv_player import MpvMediaPlayer
+    from .player.entity_sink_volume import EntitySinkVolume
     from .player.system_volume import SystemVolume
     from .satellite import VoiceSatelliteProtocol
     from .peer_ducking import PeerConversationDucking
@@ -299,6 +300,8 @@ class ServerState:
     volume: float = 1.0
     # The volume of the sinks in the sound server (--enable-volume-hardware-sync 1), None when the mpv players get the volume. See player/system_volume.py.
     system_volume: "Optional[SystemVolume]" = None
+    # Sink volume that follows an on/off entity of Home Assistant (--sink-volume-entity), None if none is given.
+    entity_sink_volume: "Optional[EntitySinkVolume]" = None
     oww_probability_cutoff: float = 0.7  # Dynamic threshold for OpenWakeWord
     oww_second_probability_cutoff: float = 0.7  # Dynamic threshold for second OpenWakeWord
     oww_stop_probability_cutoff: float = 0.5  # Dynamic threshold for Stop word

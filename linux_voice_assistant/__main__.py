@@ -39,6 +39,7 @@ from .peer_ducking import PEER_CONVERSATION_OWNER, PeerConversationDucking
 from .peripheral_api import LVAEvent, PeripheralAPIServer
 from .pipeline.choice import stored_pipeline_choice
 from .player.output_devices import list_output_devices, output_device_exists
+from .player.entity_sink_volume import create_entity_sink_volume, start_entity_sink_volume
 from .player.system_volume import apply_startup_volume, create_system_volume, start_system_volume
 from .satellite import VoiceSatelliteProtocol
 from .sendspin.bridge import create_sendspin_player, create_server_stream_ducker, start_sendspin_bridge, start_server_stream_ducker
@@ -115,6 +116,16 @@ async def main() -> None:
         "and takes over changes of that sink volume (for example from the volume buttons of a USB speaker); the players then stay at 100 %%. "
         "0 sets the volume in LVA's own players (default: %(default)s)",
     )
+    parser.add_argument(
+        "--sink-volume-entity",
+        default=None,
+        metavar="ENTITY_ID",
+        help="On/off entity in Home Assistant, for example a night mode switch, that sets the volume of the sink of --audio-output-device "
+        "(and --music-output-device) in PulseAudio/PipeWire: --sink-volume-on while it is on, --sink-volume-off while it is off. "
+        "LVA's own volume stays as it is. Unset turns it off (default: %(default)s)",
+    )
+    parser.add_argument("--sink-volume-on", type=float, default=None, help="Sink volume in percent (0-100) while --sink-volume-entity is on")
+    parser.add_argument("--sink-volume-off", type=float, default=None, help="Sink volume in percent (0-100) while --sink-volume-entity is off")
     parser.add_argument(
         "--mpv-player-duck-mode",
         default="duck",
@@ -630,6 +641,17 @@ async def main() -> None:
     )
     args = parser.parse_args()
 
+    try:
+        entity_sink_volume = create_entity_sink_volume(
+            args.sink_volume_entity,
+            args.sink_volume_on,
+            args.sink_volume_off,
+            (args.audio_output_device, args.music_output_device),
+            hardware_sync=args.enable_volume_hardware_sync == 1,
+        )
+    except ValueError as err:
+        parser.error(str(err))
+
     if args.colored_debug:
         args.debug = True
         _setup_logging(args)
@@ -903,6 +925,7 @@ async def main() -> None:
         ),
         duck_stream_level_entity=args.duck_stream_level_entity,
         system_volume=create_system_volume(args.enable_volume_hardware_sync == 1, (args.audio_output_device, args.music_output_device), sendspin_bridge=sendspin_player is not None),
+        entity_sink_volume=entity_sink_volume,
         wakeup_sound=args.wakeup_sound,
         start_listening_sound=args.start_listening_sound,
         timer_finished_sound=args.timer_finished_sound,
@@ -1108,6 +1131,7 @@ async def main() -> None:
     sendspin_stream_ducking = start_sendspin_bridge(state, sendspin_stream_ducker)
     server_stream_ducking = start_server_stream_ducker(state)
     system_volume_following = start_system_volume(state)
+    entity_sink_volume_setting = start_entity_sink_volume(state.entity_sink_volume)
 
     endpoint = EsphomeEndpoint(
         state=state,
@@ -1142,6 +1166,8 @@ async def main() -> None:
             server_stream_ducking.cancel()
         if system_volume_following is not None:
             system_volume_following.cancel()
+        if entity_sink_volume_setting is not None:
+            entity_sink_volume_setting.cancel()
         await endpoint.close()
         if process_audio_thread is not None:
             process_audio_thread.join()
